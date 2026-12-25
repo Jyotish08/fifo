@@ -5,3 +5,4 @@ dist
 .env.*.local
 client_secret*.json
 *.log
+.vercel
