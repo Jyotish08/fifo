@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import {
@@ -111,22 +111,26 @@ export default function WorkspacePage() {
     problemError,
   } = useOutletContext<OutletContextValue>();
 
-  const problem: ExtendedProblem = activeProblem ?? {
-    id: problemId,
-    title: problemLoading ? '' : problemId,
-    rating: 0,
-    acRate: 0,
-    solves: 'FIFO',
-    tags: [],
-    ioMode: 'Standard',
-    statement: problemLoading ? '' : problemError || 'Problem not found in catalog.',
-    input: '',
-    output: '',
-    constraints: '',
-    samples: [],
-    hints: [],
-    threads: [],
-  };
+  const problem: ExtendedProblem = useMemo(
+    () =>
+      activeProblem ?? {
+        id: problemId,
+        title: problemLoading ? '' : problemId,
+        rating: 0,
+        acRate: 0,
+        solves: 'FIFO',
+        tags: [],
+        ioMode: 'Standard',
+        statement: problemLoading ? '' : problemError || 'Problem not found in catalog.',
+        input: '',
+        output: '',
+        constraints: '',
+        samples: [],
+        hints: [],
+        threads: [],
+      },
+    [activeProblem, problemId, problemLoading, problemError],
+  );
 
   const isMultiTest = useMemo(
     () => detectMultiTest(problem.statement, problem.input),
@@ -233,7 +237,10 @@ export default function WorkspacePage() {
     }
   };
 
+  const flushDraftRef = useRef<(() => void) | null>(null);
+
   const getCurrentCode = () => {
+    flushDraftRef.current?.();
     const state = useAppStore.getState();
     return (
       state.drafts[draftKey(problem.id, language)] ??
@@ -242,21 +249,26 @@ export default function WorkspacePage() {
     );
   };
 
+  const runCodeRef = useRef(runCode);
+  const submitCodeRef = useRef(submitCode);
+  runCodeRef.current = runCode;
+  submitCodeRef.current = submitCode;
+
   useEffect(() => {
-    const handleRun = () => void runCode();
-    const handleSubmit = () => void submitCode();
+    const handleRun = () => void runCodeRef.current();
+    const handleSubmit = () => void submitCodeRef.current();
     window.addEventListener('codebase:run', handleRun);
     window.addEventListener('codebase:submit', handleSubmit);
     return () => {
       window.removeEventListener('codebase:run', handleRun);
       window.removeEventListener('codebase:submit', handleSubmit);
     };
-  });
+  }, []);
 
-  const notify = (message: string) => {
+  const notify = useCallback((message: string) => {
     setToast(message);
     window.setTimeout(() => setToast(''), 3000);
-  };
+  }, []);
 
   async function runCode() {
     if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
@@ -422,12 +434,16 @@ export default function WorkspacePage() {
     }
   }
 
-  const loadSample = (index: number) => {
+  const loadSample = useCallback((index: number) => {
     setSelectedCaseKey(`sample-${index}`);
     if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Testcases');
-  };
+  }, [isMobile]);
+
+  const handleEditorReset = useCallback(() => {
+    notify('Reset to template');
+  }, [notify]);
 
   const addCustomCase = () => {
     const id = `custom-${Date.now()}`;
@@ -531,7 +547,8 @@ export default function WorkspacePage() {
             language={language}
             isMultiTest={isMultiTest}
             strict={strictMode}
-            onReset={() => notify('Reset to template')}
+            onReset={handleEditorReset}
+            flushDraftRef={flushDraftRef}
           />
           {drawerOpen && (
             <SplitHandle
@@ -768,7 +785,7 @@ function StatementSkeleton() {
   );
 }
 
-function StatementContent({
+const StatementContent = memo(function StatementContent({
   problem,
   loadSample,
 }: {
@@ -848,7 +865,7 @@ function StatementContent({
       )}
     </article>
   );
-}
+});
 
 function EditorialContent({
   problem,

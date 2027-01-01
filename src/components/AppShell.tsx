@@ -134,6 +134,77 @@ function StandardHeader({ onOpen }: { onOpen: () => void }) {
   );
 }
 
+function WorkspaceTimer({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+}) {
+  const [remaining, setRemaining] = useState(18 * 60 + 42);
+  const [timerPaused, setTimerPaused] = useState(false);
+  const [timerHidden, setTimerHidden] = useState(false);
+
+  useEffect(() => {
+    if (timerPaused || timerHidden) return;
+    const interval = window.setInterval(() => setRemaining((time) => Math.max(0, time - 1)), 1000);
+    return () => window.clearInterval(interval);
+  }, [timerPaused, timerHidden]);
+
+  const timer = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={onOpenChange}
+      triggerAriaLabel="Timer controls"
+      triggerClassName="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-mono text-[12px] tabular-nums text-[var(--text-secondary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+      contentClassName="w-40"
+      trigger={
+        <>
+          <Clock3 size={13} />
+          {timerHidden ? (
+            <span className="sr-only">Timer hidden</span>
+          ) : (
+            <span className="timer-label">{timer}</span>
+          )}
+        </>
+      }
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => setTimerPaused((value) => !value)}
+        className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
+      >
+        {timerPaused ? 'Resume timer' : 'Pause timer'}
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setRemaining(18 * 60 + 42);
+          setTimerPaused(false);
+        }}
+        className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
+      >
+        Reset to 18:42
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          setTimerHidden((value) => !value);
+          onOpenChange(false);
+        }}
+        className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[#252833] hover:text-[var(--text)]"
+      >
+        {timerHidden ? 'Show timer' : 'Hide timer'}
+      </button>
+    </Popover>
+  );
+}
+
 function WorkspaceHeader({
   onOpen,
   focusMode,
@@ -188,10 +259,7 @@ function WorkspaceHeader({
 
   const breadcrumbHref = contestId ? `/contests/${encodeURIComponent(contestId)}` : '/problems';
   const breadcrumbLabel = contestId ? `Round #${contestId}` : 'Problems';
-  const [remaining, setRemaining] = useState(18 * 60 + 42);
   const [activePopover, setActivePopover] = useState<'timer' | 'mode' | null>(null);
-  const [timerPaused, setTimerPaused] = useState(false);
-  const [timerHidden, setTimerHidden] = useState(false);
   const mode = useAppStore((state) => state.preferences.verdictMode);
   const setMode = useAppStore((state) => state.setVerdictMode);
   const executionStatus = useAppStore((state) => state.workspaceExecution.status);
@@ -205,13 +273,6 @@ function WorkspaceHeader({
     }
   }, [isBusy, activePopover]);
 
-  useEffect(() => {
-    if (timerPaused || timerHidden) return;
-    const interval = window.setInterval(() => setRemaining((time) => Math.max(0, time - 1)), 1000);
-    return () => window.clearInterval(interval);
-  }, [timerPaused, timerHidden]);
-
-  const timer = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
   const chooseMode = (nextMode: VerdictMode) => {
     setMode(nextMode);
     setActivePopover(null);
@@ -278,56 +339,12 @@ function WorkspaceHeader({
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:gap-2">
-        <Popover
+        <WorkspaceTimer
           open={activePopover === 'timer'}
           onOpenChange={(next) =>
             setActivePopover((curr) => (next ? 'timer' : curr === 'timer' ? null : curr))
           }
-          triggerAriaLabel="Timer controls"
-          triggerClassName="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-mono text-[12px] tabular-nums text-[var(--text-secondary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-          contentClassName="w-40"
-          trigger={
-            <>
-              <Clock3 size={13} />
-              {timerHidden ? (
-                <span className="sr-only">Timer hidden</span>
-              ) : (
-                <span className="timer-label">{timer}</span>
-              )}
-            </>
-          }
-        >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => setTimerPaused((value) => !value)}
-            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
-          >
-            {timerPaused ? 'Resume timer' : 'Pause timer'}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setRemaining(18 * 60 + 42);
-              setTimerPaused(false);
-            }}
-            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
-          >
-            Reset to 18:42
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setTimerHidden((value) => !value);
-              setActivePopover(null);
-            }}
-            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[#252833] hover:text-[var(--text)]"
-          >
-            {timerHidden ? 'Show timer' : 'Hide timer'}
-          </button>
-        </Popover>
+        />
 
         <div className="hidden md:flex">
           <Toggle checked={focusMode} onChange={setFocusMode} label="Focus" />

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import katex from 'katex';
 
 function renderKatex(expr: string, displayMode = false): string {
@@ -8,6 +8,10 @@ function renderKatex(expr: string, displayMode = false): string {
     output: 'html',
     strict: false,
   });
+}
+
+function escapeMathText(text: string): string {
+  return text.replace(/\\/g, '').replace(/[^a-zA-Z0-9_.]/g, '').replace(/_/g, '\\_');
 }
 
 function normalizeAsciiMath(raw: string): string {
@@ -25,17 +29,17 @@ function normalizeAsciiMath(raw: string): string {
   // Format dotted identifiers like nums.length -> \text{nums.length}
   s = s.replace(
     /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
-    (_, ident: string) => `\\text{${ident.replace(/_/g, '\\_')}}`,
+    (_, ident: string) => `\\text{${escapeMathText(ident)}}`,
   );
   // Format indexed identifiers like nums[i] -> \text{nums}[i], ans[child] -> \text{ans}[\text{child}]
   s = s.replace(
     /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*)((?:\[[^\]\n]+\])+)/g,
     (_, name: string, brackets: string) => {
-      const formattedName = name.length > 1 ? `\\text{${name.replace(/_/g, '\\_')}}` : name;
+      const formattedName = name.length > 1 ? `\\text{${escapeMathText(name)}}` : name;
       const formattedBrackets = brackets.replace(/\[([^\]\n]+)\]/g, (__, inner: string) => {
         const formattedInner = inner.replace(
           /(?<![a-zA-Z0-9_\\])([a-zA-Z]{2,}[a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
-          (word: string) => `\\text{${word.replace(/_/g, '\\_')}}`,
+          (word: string) => `\\text{${escapeMathText(word)}}`,
         );
         return `[${formattedInner}]`;
       });
@@ -45,7 +49,7 @@ function normalizeAsciiMath(raw: string): string {
   // Format multi-letter identifiers inside pipes like |nums| -> |\text{nums}|
   s = s.replace(
     /\|([a-zA-Z]{2,}[a-zA-Z0-9_]*)\|/g,
-    (_, name: string) => `|\\text{${name.replace(/_/g, '\\_')}}|`
+    (_, name: string) => `|\\text{${escapeMathText(name)}}|`
   );
   // Convert parenthesized subscripts like i_(k-1) -> i_{k-1}
   s = s.replace(/([a-zA-Z])_\(([^)]+)\)/g, '$1_{$2}');
@@ -177,10 +181,10 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
   return out;
 }
 
-export function MathInline({ text }: { text: string }) {
+export const MathInline = memo(function MathInline({ text }: { text: string }) {
   if (!text) return null;
   return <>{renderAsciiInline(text, 'mi')}</>;
-}
+});
 
 const MARKDOWN_HEADING_LINE = /^(?:\*\*([^*\n]{1,40})\*\*:?|#{1,4}\s+(.+))$/;
 
@@ -192,7 +196,7 @@ const MARKDOWN_HEADING_LINE = /^(?:\*\*([^*\n]{1,40})\*\*:?|#{1,4}\s+(.+))$/;
  * - KaTeX math for both LaTeX ($...$, $$...$$) and ASCII (-10^5 <= A, B, C <= 10^5, 10^-5, B^2 - 4*A*C < 0)
  * - crisp inline code spans for multi-letter snake_case identifiers and assignments
  */
-export function MathProse({ text }: { text: string }) {
+export const MathProse = memo(function MathProse({ text }: { text: string }) {
   if (!text) return null;
   const blocks = text
     .replace(/\r\n/g, '\n')
@@ -282,7 +286,7 @@ export function MathProse({ text }: { text: string }) {
       })}
     </>
   );
-}
+});
 
 function splitConstraintClauses(text: string): string[] {
   const normalized = text.replace(/\r\n/g, '\n');
@@ -340,7 +344,7 @@ function splitConstraintClauses(text: string): string[] {
 /**
  * Renders newline- and semicolon-separated constraint clauses as crisp, scannable rows with KaTeX math.
  */
-export function ConstraintsList({ text }: { text: string }) {
+export const ConstraintsList = memo(function ConstraintsList({ text }: { text: string }) {
   const lines = splitConstraintClauses(text);
 
   if (lines.length === 0) return null;
@@ -357,4 +361,4 @@ export function ConstraintsList({ text }: { text: string }) {
       ))}
     </ul>
   );
-}
+});
