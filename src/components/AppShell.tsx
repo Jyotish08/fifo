@@ -222,9 +222,9 @@ function WorkspaceHeader({
       <Link to="/problems" className="mr-3.5 flex shrink-0 items-center">
         <Logo compact />
       </Link>
-      <span className="mr-3.5 h-4 w-px bg-[var(--border)]" />
-      <div className="workspace-breadcrumb flex min-w-0 items-center gap-2 overflow-hidden text-[12px]">
-        <Link to={breadcrumbHref} className="shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)]">
+      <span className="mr-1.5 h-4 w-px shrink-0 bg-[var(--border)] sm:mr-3.5" />
+      <div className="workspace-breadcrumb flex min-w-0 items-center gap-1.5 overflow-hidden text-[12px] sm:gap-2">
+        <Link to={breadcrumbHref} className="hidden shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)] sm:inline">
           {breadcrumbLabel}
         </Link>
         <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
@@ -261,10 +261,10 @@ function WorkspaceHeader({
             </span>
           )}
         </div>
-        <span className="text-[var(--text-muted)]/60">/</span>
-        <span className="truncate font-medium text-[var(--text)]">
-          <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">{problemId}</span>
-          {problemTitle && <span className="ml-2">{problemTitle}</span>}
+        <span className="hidden text-[var(--text-muted)]/60 sm:inline">/</span>
+        <span className="flex min-w-0 items-center font-medium text-[var(--text)]">
+          <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-secondary)]">{problemId}</span>
+          {problemTitle && <span className="ml-1.5 truncate sm:ml-2">{problemTitle}</span>}
         </span>
         {problemRating > 0 ? (
           <span className="hidden shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium sm:inline">
@@ -277,7 +277,7 @@ function WorkspaceHeader({
         ) : null}
       </div>
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:gap-2">
         <Popover
           open={activePopover === 'timer'}
           onOpenChange={(next) =>
@@ -329,7 +329,7 @@ function WorkspaceHeader({
           </button>
         </Popover>
 
-        <div className="hidden lg:flex">
+        <div className="hidden md:flex">
           <Toggle checked={focusMode} onChange={setFocusMode} label="Focus" />
         </div>
 

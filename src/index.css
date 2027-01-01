@@ -504,10 +504,6 @@ pre,
   .contest-header > a:last-child span:last-child {
     display: none;
   }
-  .workspace-left,
-  .workspace-divider {
-    display: none !important;
-  }
   .workspace-header .timer-label {
     display: none;
   }
@@ -528,9 +524,6 @@ pre,
   }
   .mobile-nav {
     width: 112px;
-  }
-  .workspace-header .workspace-breadcrumb {
-    display: none;
   }
   .workspace-header > div:last-child {
     gap: 5px;

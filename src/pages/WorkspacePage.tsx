@@ -159,6 +159,10 @@ export default function WorkspacePage() {
 
   const [leftWidth, setLeftWidth] = useState(47);
   const [drawerHeight, setDrawerHeight] = useState(264);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 640px)').matches : false,
+  );
+  const [mobilePane, setMobilePane] = useState<'problem' | 'code'>('problem');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('Statement');
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [runnerTab, setRunnerTab] = useState<'Testcases' | 'Test Result'>('Testcases');
@@ -179,6 +183,14 @@ export default function WorkspacePage() {
     [problem.samples],
   );
   const localSubmissions = submissions.filter((submission) => submission.problemId === problem.id && submission.mine);
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
     executionIdRef.current += 1;
@@ -251,6 +263,7 @@ export default function WorkspacePage() {
     const runId = ++executionIdRef.current;
     const source = getCurrentCode();
     startWorkspaceExecution('running', 1);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -300,6 +313,7 @@ export default function WorkspacePage() {
     const runId = ++executionIdRef.current;
     const source = getCurrentCode();
     startWorkspaceExecution('submitting', validSamples.length);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -410,6 +424,7 @@ export default function WorkspacePage() {
 
   const loadSample = (index: number) => {
     setSelectedCaseKey(`sample-${index}`);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Testcases');
   };
@@ -434,14 +449,56 @@ export default function WorkspacePage() {
   const setHintVisible = (index: number) =>
     setRevealedHints((items) => (items.includes(index) ? items : [...items, index]));
 
+  const showLeftPane = isMobile ? true : !focusMode;
+  const hideLeftPane = isMobile && mobilePane !== 'problem';
+  const hideCodePane = isMobile && mobilePane !== 'code';
+
   return (
-    <div className="flex h-[calc(100vh-48px)] min-h-[560px] overflow-hidden bg-[var(--canvas)]">
-      <div className="flex min-w-0 flex-1 overflow-hidden">
-        {!focusMode && (
+    <div className="flex h-[calc(100vh-48px)] min-h-[560px] flex-col overflow-hidden bg-[var(--canvas)]">
+      {isMobile && (
+        <div className="flex h-10 shrink-0 items-center border-b border-[var(--border)] bg-[var(--surface-0)] px-3">
+          <div
+            role="tablist"
+            aria-label="Workspace pane"
+            className="grid w-full grid-cols-2 rounded-md border border-[var(--border)] bg-[var(--surface-1)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'problem'}
+              onClick={() => setMobilePane('problem')}
+              className={`h-7 rounded-[5px] text-xs font-medium transition-colors ${
+                mobilePane === 'problem'
+                  ? 'bg-[var(--surface-3)] text-[var(--text)] shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
+              }`}
+            >
+              Problem
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'code'}
+              onClick={() => setMobilePane('code')}
+              className={`h-7 rounded-[5px] text-xs font-medium transition-colors ${
+                mobilePane === 'code'
+                  ? 'bg-[var(--surface-3)] text-[var(--text)] shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
+              }`}
+            >
+              Code
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {showLeftPane && (
           <LeftWorkspacePane
             problem={problem}
             loading={problemLoading && !activeProblem}
             width={leftWidth}
+            isMobile={isMobile}
+            hidden={hideLeftPane}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             submissions={localSubmissions}
@@ -456,7 +513,7 @@ export default function WorkspacePage() {
             extraThreads={createdThreads}
           />
         )}
-        {!focusMode && (
+        {!focusMode && !isMobile && (
           <SplitHandle
             axis="x"
             onResize={(x, _y, box) =>
@@ -464,7 +521,11 @@ export default function WorkspacePage() {
             }
           />
         )}
-        <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]">
+        <section
+          className={`min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)] ${
+            hideCodePane ? 'hidden' : 'flex'
+          }`}
+        >
           <EditorPane
             problemId={problem.id}
             language={language}
@@ -586,6 +647,8 @@ function LeftWorkspacePane({
   problem,
   loading,
   width,
+  isMobile,
+  hidden = false,
   activeTab,
   setActiveTab,
   submissions,
@@ -602,6 +665,8 @@ function LeftWorkspacePane({
   problem: ExtendedProblem;
   loading: boolean;
   width: number;
+  isMobile: boolean;
+  hidden?: boolean;
   activeTab: WorkspaceTab;
   setActiveTab: (tab: WorkspaceTab) => void;
   submissions: ReturnType<typeof useAppStore.getState>['submissions'];
@@ -618,29 +683,38 @@ function LeftWorkspacePane({
   const tabs: WorkspaceTab[] = ['Statement', 'Editorial', 'Submissions', 'Discuss / Hacks'];
   return (
     <section
-      className="workspace-left flex min-w-[340px] shrink-0 flex-col overflow-hidden bg-[var(--surface-1)]"
-      style={{ width: `${width}%` }}
+      className={`workspace-left @container shrink-0 flex-col overflow-hidden bg-[var(--surface-1)] ${
+        hidden ? 'hidden' : 'flex'
+      } ${isMobile ? 'w-full min-w-0 flex-1' : 'min-w-[280px] lg:min-w-[340px]'}`}
+      style={isMobile ? undefined : { width: `${width}%` }}
     >
-      <div className="flex h-11 shrink-0 items-stretch gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-0)] px-3">
+      <div className="flex h-11 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-0)] px-2 @[420px]:gap-1 @[420px]:px-3">
         {tabs.map((tab) => (
           <button
             key={tab}
             type="button"
             onClick={() => setActiveTab(tab)}
-            className={`relative whitespace-nowrap px-3 text-[12px] font-medium transition-colors ${
+            className={`relative whitespace-nowrap px-2 text-[12px] font-medium transition-colors @[420px]:px-3 ${
               activeTab === tab
                 ? 'text-[var(--text)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
             }`}
           >
-            {tab}
+            {tab === 'Discuss / Hacks' ? (
+              <>
+                <span className="hidden @[420px]:inline">Discuss / Hacks</span>
+                <span className="@[420px]:hidden">Discuss</span>
+              </>
+            ) : (
+              tab
+            )}
             {activeTab === tab && (
-              <span className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)]" />
+              <span className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)] @[420px]:inset-x-2.5" />
             )}
           </button>
         ))}
       </div>
-      <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-7 py-6">
+      <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-7">
         {activeTab === 'Statement' &&
           (loading ? (
             <StatementSkeleton />
