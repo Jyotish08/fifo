@@ -10,6 +10,15 @@ function renderKatex(expr: string, displayMode = false): string {
   });
 }
 
+function escapeMathText(text: string): string {
+  return text
+    .replace(/[\\{}]/g, (char) => {
+      if (char === '\\') return '\\textbackslash{}';
+      return `\\${char}`;
+    })
+    .replace(/_/g, '\\_');
+}
+
 function normalizeAsciiMath(raw: string): string {
   let s = raw.trim();
   // Convert scientific e-notation like 1e9 -> 10^{9}, -1e9 -> -10^{9}, 2e5 -> 2 \cdot 10^{5}
@@ -25,17 +34,17 @@ function normalizeAsciiMath(raw: string): string {
   // Format dotted identifiers like nums.length -> \text{nums.length}
   s = s.replace(
     /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
-    (_, ident: string) => `\\text{${ident.replace(/_/g, '\\_')}}`,
+    (_, ident: string) => `\\text{${escapeMathText(ident)}}`,
   );
   // Format indexed identifiers like nums[i] -> \text{nums}[i], ans[child] -> \text{ans}[\text{child}]
   s = s.replace(
     /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*)((?:\[[^\]\n]+\])+)/g,
     (_, name: string, brackets: string) => {
-      const formattedName = name.length > 1 ? `\\text{${name.replace(/_/g, '\\_')}}` : name;
+      const formattedName = name.length > 1 ? `\\text{${escapeMathText(name)}}` : name;
       const formattedBrackets = brackets.replace(/\[([^\]\n]+)\]/g, (__, inner: string) => {
         const formattedInner = inner.replace(
           /(?<![a-zA-Z0-9_\\])([a-zA-Z]{2,}[a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
-          (word: string) => `\\text{${word.replace(/_/g, '\\_')}}`,
+          (word: string) => `\\text{${escapeMathText(word)}}`,
         );
         return `[${formattedInner}]`;
       });
@@ -45,7 +54,7 @@ function normalizeAsciiMath(raw: string): string {
   // Format multi-letter identifiers inside pipes like |nums| -> |\text{nums}|
   s = s.replace(
     /\|([a-zA-Z]{2,}[a-zA-Z0-9_]*)\|/g,
-    (_, name: string) => `|\\text{${name.replace(/_/g, '\\_')}}|`
+    (_, name: string) => `|\\text{${escapeMathText(name)}}|`
   );
   // Convert parenthesized subscripts like i_(k-1) -> i_{k-1}
   s = s.replace(/([a-zA-Z])_\(([^)]+)\)/g, '$1_{$2}');
