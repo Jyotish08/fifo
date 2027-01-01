@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Link, Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { AppLayout } from './components/AppShell';
@@ -8,6 +9,7 @@ import ProfilePage from './pages/ProfilePage';
 import ProblemsetPage from './pages/ProblemsetPage';
 import SubmissionsPage from './pages/SubmissionsPage';
 import WorkspacePage from './pages/WorkspacePage';
+import { useAppStore } from './store/useAppStore';
 
 function NotFoundPage() {
   const navigate = useNavigate();
@@ -15,6 +17,12 @@ function NotFoundPage() {
 }
 
 export default function App() {
+  const hydrateFromCloud = useAppStore((s) => s.hydrateFromCloud);
+
+  useEffect(() => {
+    void hydrateFromCloud();
+  }, [hydrateFromCloud]);
+
   return (
     <BrowserRouter>
       <Routes>

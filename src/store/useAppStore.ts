@@ -3,6 +3,12 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 import { initialSubmissions } from '../data/seed';
 import type { Language, Submission, Verdict } from '../data/types';
 import { templates } from '../data/templates';
+import {
+  fetchRemoteState,
+  pushRemoteState,
+  pushRemoteSubmission,
+  syncGoogleUser,
+} from '../utils/api';
 
 export type VerdictMode = 'Practice Assist' | 'Contest Strict';
 
@@ -35,6 +41,7 @@ interface AppState {
   registeredContests: string[];
   activeContest: ContestSession | null;
   preferences: Preferences;
+  hydrateFromCloud: () => Promise<void>;
   setUser: (user: GoogleUser | null) => void;
   signOut: () => void;
   updateDraft: (problemId: string, language: Language, code: string) => void;
@@ -51,7 +58,25 @@ interface AppState {
 
 export const draftKey = (problemId: string, language: Language) => `${problemId}:${language}`;
 
-export const useAppStore = create<AppState>()(persist((set) => ({
+let syncTimer: number | undefined;
+
+function scheduleStateSync(getState: () => AppState) {
+  if (typeof window === 'undefined') return;
+  if (syncTimer) window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(() => {
+    const state = getState();
+    void pushRemoteState(state.user, {
+      drafts: state.drafts,
+      languages: state.languages,
+      customTemplates: state.customTemplates,
+      registeredContests: state.registeredContests,
+      activeContest: state.activeContest,
+      preferences: state.preferences,
+    });
+  }, 600);
+}
+
+export const useAppStore = create<AppState>()(persist((set, get) => ({
   user: null,
   submissions: initialSubmissions,
   drafts: {},
@@ -60,12 +85,49 @@ export const useAppStore = create<AppState>()(persist((set) => ({
   registeredContests: [],
   activeContest: null,
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
-  setUser: (user) => set({ user }),
+  hydrateFromCloud: async () => {
+    const current = get();
+    const remote = await fetchRemoteState(current.user);
+    if (!remote) return;
+    set((state) => {
+      const byId = new Map<string, Submission>();
+      [...initialSubmissions, ...state.submissions, ...remote.submissions].forEach((s) => {
+        byId.set(s.id, s);
+      });
+      const mergedSubmissions = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+      if (!remote.state) {
+        return { submissions: mergedSubmissions };
+      }
+      return {
+        submissions: mergedSubmissions,
+        drafts: { ...state.drafts, ...remote.state.drafts },
+        languages: { ...state.languages, ...remote.state.languages },
+        customTemplates: { ...state.customTemplates, ...remote.state.customTemplates },
+        registeredContests: Array.from(
+          new Set([...state.registeredContests, ...remote.state.registeredContests]),
+        ),
+        activeContest: remote.state.activeContest ?? state.activeContest,
+        preferences: { ...state.preferences, ...remote.state.preferences },
+      };
+    });
+  },
+  setUser: (user) => {
+    set({ user });
+    if (user) {
+      void syncGoogleUser(user).then(() => get().hydrateFromCloud());
+    }
+  },
   signOut: () => set({ user: null }),
-  updateDraft: (problemId, language, code) => set((state) => ({
-    drafts: { ...state.drafts, [draftKey(problemId, language)]: code },
-  })),
-  setLanguage: (problemId, language) => set((state) => ({ languages: { ...state.languages, [problemId]: language } })),
+  updateDraft: (problemId, language, code) => {
+    set((state) => ({
+      drafts: { ...state.drafts, [draftKey(problemId, language)]: code },
+    }));
+    scheduleStateSync(get);
+  },
+  setLanguage: (problemId, language) => {
+    set((state) => ({ languages: { ...state.languages, [problemId]: language } }));
+    scheduleStateSync(get);
+  },
   addSubmission: (payload) => {
     const submission: Submission = {
       ...payload,
@@ -74,21 +136,43 @@ export const useAppStore = create<AppState>()(persist((set) => ({
       mine: true,
     };
     set((state) => ({ submissions: [submission, ...state.submissions] }));
+    void pushRemoteSubmission(get().user, submission);
     return submission;
   },
-  toggleRegistration: (contestId) => set((state) => ({
-    registeredContests: state.registeredContests.includes(contestId)
-      ? state.registeredContests.filter((id) => id !== contestId)
-      : [...state.registeredContests, contestId],
-  })),
-  startContest: (id, durationMinutes, virtual, strict) => set({
-    activeContest: { id, endAt: Date.now() + durationMinutes * 60_000, virtual, strict },
-  }),
-  clearContest: () => set({ activeContest: null }),
-  updatePreferences: (preferences) => set((state) => ({ preferences: { ...state.preferences, ...preferences } })),
-  updateTemplate: (language, template) => set((state) => ({ customTemplates: { ...state.customTemplates, [language]: template } })),
-  toggleVim: () => set((state) => ({ preferences: { ...state.preferences, vimEnabled: !state.preferences.vimEnabled } })),
-  setVerdictMode: (mode) => set((state) => ({ preferences: { ...state.preferences, verdictMode: mode } })),
+  toggleRegistration: (contestId) => {
+    set((state) => ({
+      registeredContests: state.registeredContests.includes(contestId)
+        ? state.registeredContests.filter((id) => id !== contestId)
+        : [...state.registeredContests, contestId],
+    }));
+    scheduleStateSync(get);
+  },
+  startContest: (id, durationMinutes, virtual, strict) => {
+    set({
+      activeContest: { id, endAt: Date.now() + durationMinutes * 60_000, virtual, strict },
+    });
+    scheduleStateSync(get);
+  },
+  clearContest: () => {
+    set({ activeContest: null });
+    scheduleStateSync(get);
+  },
+  updatePreferences: (preferences) => {
+    set((state) => ({ preferences: { ...state.preferences, ...preferences } }));
+    scheduleStateSync(get);
+  },
+  updateTemplate: (language, template) => {
+    set((state) => ({ customTemplates: { ...state.customTemplates, [language]: template } }));
+    scheduleStateSync(get);
+  },
+  toggleVim: () => {
+    set((state) => ({ preferences: { ...state.preferences, vimEnabled: !state.preferences.vimEnabled } }));
+    scheduleStateSync(get);
+  },
+  setVerdictMode: (mode) => {
+    set((state) => ({ preferences: { ...state.preferences, verdictMode: mode } }));
+    scheduleStateSync(get);
+  },
 }), {
   name: 'codebase-client-store',
   storage: createJSONStorage(() => localStorage),

@@ -6,3 +6,4 @@ dist
 client_secret*.json
 *.log
 .vercel
+.worker-dist
