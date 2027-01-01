@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Clipboard, ExternalLink, Search, X } from 'lucide-react';
-import { initialSubmissions, problems } from '../data/seed';
+import { problems } from '../data/seed';
 import type { Language, Submission, Verdict } from '../data/types';
-import { useAppStore } from '../store/useAppStore';
+import { stripLegacySeedSubmissions, useAppStore } from '../store/useAppStore';
 import { Button, CodeViewer, Select, VerdictBadge, timeAgo } from '../components/primitives';
+import { fetchSubmissions } from '../utils/api';
 
 const verdictOptions: Verdict[] = ['Accepted', 'Wrong Answer', 'Time Limit Exceeded', 'Memory Limit Exceeded', 'Compilation Error'];
 const languages: Language[] = ['C++20', 'Python 3', 'Rust', 'Java 21'];
@@ -12,7 +13,10 @@ const languages: Language[] = ['C++20', 'Python 3', 'Rust', 'Java 21'];
 export default function SubmissionsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
+  const user = useAppStore((state) => state.user);
   const storedSubmissions = useAppStore((state) => state.submissions);
+  const [remoteSubmissions, setRemoteSubmissions] = useState<Submission[]>([]);
+  const [loading, setLoading] = useState(true);
   const [mineOnly, setMineOnly] = useState(() => searchParams.get('mine') === '1');
   const [verdict, setVerdict] = useState('All');
   const [language, setLanguage] = useState('All');
@@ -20,11 +24,26 @@ export default function SubmissionsPage() {
   const [query, setQuery] = useState('');
   const queryOpen = searchParams.get('open');
 
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void fetchSubmissions(user, { mine: mineOnly }).then((rows) => {
+      if (!active) return;
+      if (rows) setRemoteSubmissions(rows);
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [user, mineOnly]);
+
   const allSubmissions = useMemo(() => {
     const byId = new Map<string, Submission>();
-    [...initialSubmissions, ...storedSubmissions].forEach((submission) => byId.set(submission.id, submission));
+    [...stripLegacySeedSubmissions(storedSubmissions), ...remoteSubmissions].forEach((submission) => {
+      byId.set(submission.id, submission);
+    });
     return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
-  }, [storedSubmissions]);
+  }, [storedSubmissions, remoteSubmissions]);
 
   const problemOptions = useMemo(() => {
     const ids = Array.from(new Set(allSubmissions.map((s) => s.problemId))).sort();
@@ -83,7 +102,7 @@ export default function SubmissionsPage() {
           <div className="flex items-baseline gap-3">
             <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text)]">Submissions</h1>
             <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
-              {filtered.length.toLocaleString()} runs
+              {loading ? '—' : `${filtered.length.toLocaleString()} run${filtered.length === 1 ? '' : 's'}`}
             </span>
           </div>
         </div>
@@ -163,50 +182,76 @@ export default function SubmissionsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--border-subtle)]">
-                {filtered.map((submission) => {
-                  const problem = problems.find((entry) => entry.id === submission.problemId);
-                  return (
-                    <tr
-                      key={submission.id}
-                      tabIndex={0}
-                      aria-label={`Inspect submission ${submission.id}`}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') {
-                          event.preventDefault();
-                          openSubmission(submission.id);
-                        }
-                      }}
-                      onClick={() => openSubmission(submission.id)}
-                      className={`h-[46px] cursor-pointer transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
-                        queryOpen === submission.id ? 'bg-[var(--accent-soft)]' : ''
-                      }`}
-                    >
-                      <td className="px-4 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
-                        {submission.id}
-                      </td>
-                      <td className="px-4 text-[var(--text-muted)]">{timeAgo(submission.createdAt)}</td>
-                      <td className="px-4">
-                        <span className="font-mono text-[var(--text-secondary)]">{submission.problemId}</span>
-                        {problem?.title && <span className="ml-2 text-[var(--text-prose)]">{problem.title}</span>}
-                      </td>
-                      <td className="px-4 text-[var(--text-secondary)]">{submission.language}</td>
-                      <td className="px-4">
-                        <VerdictBadge verdict={submission.verdict} compact />
-                      </td>
-                      <td className="px-4 text-right font-mono tabular-nums text-[var(--text-secondary)]">
-                        {submission.verdict === 'Compilation Error' ? '—' : `${submission.timeMs} ms`}
-                      </td>
-                      <td className="px-4 text-right font-mono tabular-nums text-[var(--text-secondary)]">
-                        {submission.verdict === 'Compilation Error' ? '—' : `${submission.memoryMb.toFixed(1)} MB`}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {!loading &&
+                  filtered.map((submission) => {
+                    const problem = problems.find((entry) => entry.id === submission.problemId);
+                    return (
+                      <tr
+                        key={submission.id}
+                        tabIndex={0}
+                        aria-label={`Inspect submission ${submission.id}`}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            openSubmission(submission.id);
+                          }
+                        }}
+                        onClick={() => openSubmission(submission.id)}
+                        className={`h-[46px] cursor-pointer transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] ${
+                          queryOpen === submission.id ? 'bg-[var(--accent-soft)]' : ''
+                        }`}
+                      >
+                        <td className="px-4 font-mono text-[11.5px] tabular-nums text-[var(--text-muted)]">
+                          {submission.id}
+                        </td>
+                        <td className="px-4 text-[var(--text-muted)]">{timeAgo(submission.createdAt)}</td>
+                        <td className="px-4">
+                          <span className="font-mono text-[var(--text-secondary)]">{submission.problemId}</span>
+                          {problem?.title && <span className="ml-2 text-[var(--text-prose)]">{problem.title}</span>}
+                        </td>
+                        <td className="px-4 text-[var(--text-secondary)]">{submission.language}</td>
+                        <td className="px-4">
+                          <VerdictBadge verdict={submission.verdict} compact />
+                        </td>
+                        <td className="px-4 text-right font-mono tabular-nums text-[var(--text-secondary)]">
+                          {submission.verdict === 'Compilation Error' ? '—' : `${submission.timeMs} ms`}
+                        </td>
+                        <td className="px-4 text-right font-mono tabular-nums text-[var(--text-secondary)]">
+                          {submission.verdict === 'Compilation Error' ? '—' : `${submission.memoryMb.toFixed(1)} MB`}
+                        </td>
+                      </tr>
+                    );
+                  })}
               </tbody>
             </table>
-            {filtered.length === 0 && (
-              <div className="py-16 text-center text-xs text-[var(--text-muted)]">
-                No submissions match the current filters.
+            {loading && (
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="flex h-[46px] items-center gap-6 px-4">
+                    <span className="skeleton h-3 w-16 rounded" />
+                    <span className="skeleton h-3 w-14 rounded" />
+                    <span className="skeleton h-3 w-36 rounded" />
+                    <span className="skeleton h-3 w-16 rounded" />
+                    <span className="skeleton h-4 w-16 rounded" />
+                  </div>
+                ))}
+              </div>
+            )}
+            {!loading && filtered.length === 0 && (
+              <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                <p className="text-sm font-medium text-[var(--text-prose)]">
+                  {allSubmissions.length === 0 ? 'No submissions yet' : 'No matching submissions'}
+                </p>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  {allSubmissions.length === 0
+                    ? 'Open a problem and submit a solution to see your runs recorded here.'
+                    : 'Try adjusting your filters or search query.'}
+                </p>
+                {allSubmissions.length === 0 && (
+                  <Link to="/problems" className="mt-4">
+                    <Button size="sm" variant="primary">Browse problems</Button>
+                  </Link>
+                )}
               </div>
             )}
           </div>

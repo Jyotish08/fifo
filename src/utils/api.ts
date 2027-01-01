@@ -143,3 +143,23 @@ export async function fetchProblemDetail(id: string): Promise<RemoteProblemDetai
   }
 }
 
+export async function fetchSubmissions(
+  user: GoogleUser | null,
+  params?: { mine?: boolean; problemId?: string },
+): Promise<Submission[] | null> {
+  try {
+    const sp = new URLSearchParams();
+    if (params?.mine) sp.set('mine', '1');
+    if (params?.problemId) sp.set('problemId', params.problemId);
+    const qs = sp.toString();
+    const res = await fetch(`/api/submissions${qs ? `?${qs}` : ''}`, {
+      headers: { 'X-User-Id': getActiveUserId(user) },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { submissions?: Submission[] };
+    return Array.isArray(data.submissions) ? data.submissions : [];
+  } catch {
+    return null;
+  }
+}
+

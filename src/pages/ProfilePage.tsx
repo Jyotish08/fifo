@@ -44,7 +44,8 @@ export default function ProfilePage() {
             {user?.name || 'user_0x'}
           </h1>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            {user?.email ? `${user.email} · ` : ''}1,248 solved
+            {user?.email ? `${user.email} · ` : ''}
+            {new Set(personalSubmissions.filter((s) => s.verdict === 'Accepted').map((s) => s.problemId)).size} solved
           </p>
         </div>
         <div className="h-10 w-px bg-[var(--border)]" />

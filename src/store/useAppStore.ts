@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
-import { initialSubmissions } from '../data/seed';
 import type { Language, Submission, Verdict } from '../data/types';
 import { templates } from '../data/templates';
 import {
@@ -9,6 +8,20 @@ import {
   pushRemoteSubmission,
   syncGoogleUser,
 } from '../utils/api';
+
+const LEGACY_SEED_SUBMISSION_IDS = new Set([
+  '248193820',
+  '248192011',
+  '248191142',
+  '248190554',
+  '248189871',
+  '248188612',
+  '248187490',
+]);
+
+export function stripLegacySeedSubmissions(list: Submission[]): Submission[] {
+  return list.filter((s) => !LEGACY_SEED_SUBMISSION_IDS.has(s.id));
+}
 
 export type VerdictMode = 'Practice Assist' | 'Contest Strict';
 
@@ -78,7 +91,7 @@ function scheduleStateSync(getState: () => AppState) {
 
 export const useAppStore = create<AppState>()(persist((set, get) => ({
   user: null,
-  submissions: initialSubmissions,
+  submissions: [],
   drafts: {},
   languages: {},
   customTemplates: {},
@@ -87,11 +100,15 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
   hydrateFromCloud: async () => {
     const current = get();
+    // Clean any legacy seeded submissions immediately even if offline
+    set((state) => ({
+      submissions: stripLegacySeedSubmissions(state.submissions),
+    }));
     const remote = await fetchRemoteState(current.user);
     if (!remote) return;
     set((state) => {
       const byId = new Map<string, Submission>();
-      [...initialSubmissions, ...state.submissions, ...remote.submissions].forEach((s) => {
+      [...stripLegacySeedSubmissions(state.submissions), ...remote.submissions].forEach((s) => {
         byId.set(s.id, s);
       });
       const mergedSubmissions = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
