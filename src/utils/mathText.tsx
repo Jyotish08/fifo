@@ -11,7 +11,7 @@ function renderKatex(expr: string, displayMode = false): string {
 }
 
 function escapeMathText(text: string): string {
-  return text.replace(/[^a-zA-Z0-9_.]/g, '').replace(/_/g, '\\_');
+  return text.replace(/\\/g, '').replace(/[^a-zA-Z0-9_.]/g, '').replace(/_/g, '\\_');
 }
 
 function normalizeAsciiMath(raw: string): string {
