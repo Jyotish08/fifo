@@ -135,14 +135,22 @@ export async function fetchProblems(params: {
   }
 }
 
-export async function fetchProblemDetail(id: string): Promise<RemoteProblemDetail | null> {
-  try {
-    const res = await fetch(`/api/problems/${encodeURIComponent(id)}`);
-    if (!res.ok) return null;
-    return (await res.json()) as RemoteProblemDetail;
-  } catch {
+export async function fetchProblemDetail(
+  id: string,
+  options?: { signal?: AbortSignal },
+): Promise<RemoteProblemDetail | null> {
+  const res = await fetch(`/api/problems/${encodeURIComponent(id)}`, {
+    signal: options?.signal,
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Failed to load problem ${id} (${res.status})`);
+  }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
     return null;
   }
+  return (await res.json()) as RemoteProblemDetail;
 }
 
 export async function fetchSubmissions(
