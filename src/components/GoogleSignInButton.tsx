@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { LogOut, X } from 'lucide-react';
-import { useAppStore, type GoogleUser } from '../store/useAppStore';
+import { useAppStore } from '../store/useAppStore';
+import { authenticateWithGoogle } from '../utils/api';
 import { Button } from './primitives';
 
 declare global {
@@ -29,30 +30,6 @@ declare global {
   }
 }
 
-function decodeJwtPayload(token: string): GoogleUser | null {
-  try {
-    const part = token.split('.')[1];
-    if (!part) return null;
-    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
-    const json = decodeURIComponent(
-      atob(base64)
-        .split('')
-        .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
-        .join(''),
-    );
-    const payload = JSON.parse(json) as Partial<GoogleUser>;
-    if (!payload.sub || !payload.email) return null;
-    return {
-      sub: payload.sub,
-      name: payload.name ?? payload.email.split('@')[0],
-      email: payload.email,
-      picture: payload.picture,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function GoogleSignInButton() {
   const user = useAppStore((s) => s.user);
   const setUser = useAppStore((s) => s.setUser);
@@ -74,8 +51,10 @@ export function GoogleSignInButton() {
       window.google.accounts.id.initialize({
         client_id: clientId,
         callback: ({ credential }) => {
-          const decoded = decodeJwtPayload(credential);
-          if (decoded) setUser(decoded);
+          if (!credential) return;
+          void authenticateWithGoogle(credential).then((verifiedUser) => {
+            if (verifiedUser) setUser(verifiedUser);
+          });
         },
       });
       btnRef.current.innerHTML = '';

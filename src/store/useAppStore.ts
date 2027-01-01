@@ -3,10 +3,11 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
 import type { Language, Submission, Verdict } from '../data/types';
 import { templates } from '../data/templates';
 import {
+  fetchCurrentUser,
   fetchRemoteState,
+  logoutSession,
   pushRemoteState,
   pushRemoteSubmission,
-  syncGoogleUser,
 } from '../utils/api';
 
 const LEGACY_SEED_SUBMISSION_IDS = new Set([
@@ -143,7 +144,8 @@ function scheduleStateSync(getState: () => AppState) {
   if (syncTimer) window.clearTimeout(syncTimer);
   syncTimer = window.setTimeout(() => {
     const state = getState();
-    void pushRemoteState(state.user, {
+    if (!state.user) return;
+    void pushRemoteState({
       drafts: state.drafts,
       languages: state.languages,
       customTemplates: state.customTemplates,
@@ -165,12 +167,22 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
   workspaceExecution: INITIAL_WORKSPACE_EXECUTION,
   hydrateFromCloud: async () => {
-    const current = get();
     // Clean any legacy seeded submissions immediately even if offline
     set((state) => ({
       submissions: stripLegacySeedSubmissions(state.submissions),
     }));
-    const remote = await fetchRemoteState(current.user);
+    const session = await fetchCurrentUser();
+    if (session.status === 'unauthenticated') {
+      if (get().user !== null) {
+        set({ user: null });
+      }
+      return;
+    }
+    if (session.status === 'unavailable') {
+      return;
+    }
+    set({ user: session.user });
+    const remote = await fetchRemoteState();
     if (!remote) return;
     set((state) => {
       const byId = new Map<string, Submission>();
@@ -197,10 +209,13 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   setUser: (user) => {
     set({ user });
     if (user) {
-      void syncGoogleUser(user).then(() => get().hydrateFromCloud());
+      void get().hydrateFromCloud();
     }
   },
-  signOut: () => set({ user: null }),
+  signOut: () => {
+    set({ user: null });
+    void logoutSession();
+  },
   updateDraft: (problemId, language, code) => {
     set((state) => ({
       drafts: { ...state.drafts, [draftKey(problemId, language)]: code },
@@ -219,7 +234,9 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       mine: true,
     };
     set((state) => ({ submissions: [submission, ...state.submissions] }));
-    void pushRemoteSubmission(get().user, submission);
+    if (get().user) {
+      void pushRemoteSubmission(submission);
+    }
     return submission;
   },
   toggleRegistration: (contestId) => {

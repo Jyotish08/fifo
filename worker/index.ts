@@ -1,3 +1,12 @@
+import {
+  GoogleTokenVerificationError,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  createSessionToken,
+  requireSessionSub,
+  verifyGoogleIdToken,
+} from './auth.ts';
+
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
@@ -5,13 +14,7 @@ export interface Env {
   FIFO_SANDBOX_BEARER_TOKEN?: string;
   FIFO_INTERNAL_TOKEN?: string;
   VITE_GOOGLE_CLIENT_ID?: string;
-}
-
-interface UserPayload {
-  sub: string;
-  name: string;
-  email: string;
-  picture?: string;
+  SESSION_SECRET?: string;
 }
 
 interface StatePayload {
@@ -122,21 +125,15 @@ function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: str
   return { pass: false, reason: 'output mismatch' };
 }
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...extraHeaders,
     },
   });
-}
-
-function getUserSub(request: Request): string | null {
-  const raw = request.headers.get('X-User-Id')?.trim();
-  if (!raw || raw.length > 160) return null;
-  if (!/^[a-zA-Z0-9_:.-]+$/.test(raw)) return null;
-  return raw;
 }
 
 function safeJsonParse<T>(value: string | null, fallback: T): T {
@@ -170,7 +167,7 @@ export default {
           ok: check?.ok === 1,
           service: 'fifo',
           problemsCount: countRow?.cnt ?? 0,
-          googleAuthConfigured: Boolean(env.VITE_GOOGLE_CLIENT_ID),
+          googleAuthConfigured: Boolean(env.VITE_GOOGLE_CLIENT_ID && env.SESSION_SECRET),
           sandboxConfigured: Boolean(env.FIFO_SANDBOX_URL),
           timestamp: Date.now(),
         });
@@ -458,14 +455,34 @@ export default {
         });
       }
 
-      if (pathname === '/api/users/sync' && request.method === 'POST') {
-        const body = (await request.json()) as Partial<UserPayload>;
-        const sub = body.sub?.trim();
-        const email = body.email?.trim();
-        const name = (body.name?.trim() || email?.split('@')[0] || 'user').slice(0, 120);
-        if (!sub || !email || sub.length > 160 || email.length > 254) {
-          return json({ error: 'Invalid user payload' }, 400);
+      if (pathname === '/api/auth/google' && request.method === 'POST') {
+        const clientId = env.VITE_GOOGLE_CLIENT_ID?.trim();
+        const sessionSecret = env.SESSION_SECRET?.trim();
+        if (!clientId || !sessionSecret) {
+          return json({ error: 'Authentication is not configured' }, 503);
         }
+
+        let body: { credential?: unknown };
+        try {
+          body = (await request.json()) as { credential?: unknown };
+        } catch {
+          return json({ error: 'Invalid JSON request body' }, 400);
+        }
+
+        if (typeof body.credential !== 'string' || !body.credential.trim()) {
+          return json({ error: 'Missing Google credential' }, 400);
+        }
+
+        let verifiedUser;
+        try {
+          verifiedUser = await verifyGoogleIdToken(body.credential.trim(), clientId);
+        } catch (err) {
+          if (err instanceof GoogleTokenVerificationError) {
+            return json({ error: err.message }, err.status);
+          }
+          return json({ error: 'Invalid Google credential' }, 401);
+        }
+
         const now = Date.now();
         await env.DB.prepare(
           `INSERT INTO users (sub, name, email, picture, created_at, updated_at)
@@ -476,14 +493,61 @@ export default {
              picture = excluded.picture,
              updated_at = excluded.updated_at`,
         )
-          .bind(sub, name, email, body.picture?.slice(0, 1024) ?? null, now, now)
+          .bind(
+            verifiedUser.sub,
+            verifiedUser.name,
+            verifiedUser.email,
+            verifiedUser.picture ?? null,
+            now,
+            now,
+          )
           .run();
-        return json({ ok: true, sub });
+
+        const sessionToken = await createSessionToken(verifiedUser.sub, sessionSecret);
+        return json(
+          { ok: true, user: verifiedUser },
+          200,
+          { 'Set-Cookie': buildSessionCookie(sessionToken) },
+        );
+      }
+
+      if (pathname === '/api/auth/logout' && request.method === 'POST') {
+        return json(
+          { ok: true },
+          200,
+          { 'Set-Cookie': buildClearSessionCookie() },
+        );
+      }
+
+      if (pathname === '/api/auth/me' && request.method === 'GET') {
+        const userSub = await requireSessionSub(request, env);
+        if (!userSub) {
+          return json({ error: 'Authentication required' }, 401);
+        }
+
+        const userRow = await env.DB.prepare(
+          `SELECT sub, name, email, picture FROM users WHERE sub = ?1`,
+        )
+          .bind(userSub)
+          .first<{ sub: string; name: string; email: string; picture: string | null }>();
+
+        if (!userRow) {
+          return json({ error: 'Session user not found' }, 401);
+        }
+
+        return json({
+          user: {
+            sub: userRow.sub,
+            name: userRow.name,
+            email: userRow.email,
+            ...(userRow.picture ? { picture: userRow.picture } : {}),
+          },
+        });
       }
 
       if (pathname === '/api/state' && request.method === 'GET') {
-        const userSub = getUserSub(request);
-        if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
+        const userSub = await requireSessionSub(request, env);
+        if (!userSub) return json({ error: 'Authentication required' }, 401);
 
         const stateRow = await env.DB.prepare(
           `SELECT drafts_json, languages_json, custom_templates_json,
@@ -539,7 +603,7 @@ export default {
           testCount: row.test_count,
           ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
           compiler: row.compiler,
-          mine: row.mine === 1,
+          mine: true,
         }));
 
         const state = stateRow
@@ -558,8 +622,8 @@ export default {
       }
 
       if (pathname === '/api/state' && request.method === 'PUT') {
-        const userSub = getUserSub(request);
-        if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
+        const userSub = await requireSessionSub(request, env);
+        if (!userSub) return json({ error: 'Authentication required' }, 401);
 
         const body = (await request.json()) as StatePayload;
         const rawDrafts = JSON.stringify(body.drafts ?? {});
@@ -596,8 +660,12 @@ export default {
       }
 
       if (pathname === '/api/submissions' && request.method === 'GET') {
-        const userSub = getUserSub(request);
+        const userSub = await requireSessionSub(request, env);
         const mineOnly = url.searchParams.get('mine') === '1';
+        if (mineOnly && !userSub) {
+          return json({ error: 'Authentication required' }, 401);
+        }
+
         const problemId = url.searchParams.get('problemId')?.trim();
 
         const clauses: string[] = [];
@@ -639,28 +707,31 @@ export default {
             user_sub: string;
           }>();
 
-        const submissions = (res.results ?? []).map((row) => ({
-          id: row.id,
-          problemId: row.problem_id,
-          user: row.user_handle,
-          language: row.language,
-          verdict: row.verdict,
-          timeMs: row.time_ms,
-          memoryMb: row.memory_mb,
-          code: row.code,
-          createdAt: row.created_at,
-          testCount: row.test_count,
-          ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
-          compiler: row.compiler,
-          mine: userSub ? row.user_sub === userSub : row.mine === 1,
-        }));
+        const submissions = (res.results ?? []).map((row) => {
+          const isOwner = Boolean(userSub && row.user_sub === userSub);
+          return {
+            id: row.id,
+            problemId: row.problem_id,
+            user: row.user_handle,
+            language: row.language,
+            verdict: row.verdict,
+            timeMs: row.time_ms,
+            memoryMb: row.memory_mb,
+            code: isOwner ? row.code : '',
+            createdAt: row.created_at,
+            testCount: row.test_count,
+            ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
+            compiler: row.compiler,
+            mine: isOwner,
+          };
+        });
 
         return json({ submissions });
       }
 
       if (pathname === '/api/submissions' && request.method === 'POST') {
-        const userSub = getUserSub(request);
-        if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
+        const userSub = await requireSessionSub(request, env);
+        if (!userSub) return json({ error: 'Authentication required' }, 401);
 
         const body = (await request.json()) as Partial<SubmissionPayload>;
         if (
