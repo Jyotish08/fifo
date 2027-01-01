@@ -5,12 +5,13 @@ import { problems, topicMastery } from '../data/seed';
 import { languageOptions, templates as defaultTemplates } from '../data/templates';
 import type { Language } from '../data/types';
 import { useAppStore, type Preferences, type VerdictMode } from '../store/useAppStore';
-import { Avatar, Button, RatingText, VerdictBadge, timeAgo } from '../components/primitives';
+import { Avatar, Button, RatingText, Select, Toggle, VerdictBadge, timeAgo } from '../components/primitives';
 
 type TopicSort = 'rating' | 'solved' | 'topic';
 
 export default function ProfilePage() {
   const navigate = useNavigate();
+  const user = useAppStore((state) => state.user);
   const submissions = useAppStore((state) => state.submissions);
   const preferences = useAppStore((state) => state.preferences);
   const customTemplates = useAppStore((state) => state.customTemplates);
@@ -37,11 +38,37 @@ export default function ProfilePage() {
   return (
     <div className="mx-auto max-w-[1320px] px-5 pb-12 pt-8">
       <section className="mb-6 flex flex-wrap items-center gap-x-6 gap-y-4">
-        <Avatar size="lg" className="rounded-xl" />
-        <div className="min-w-[150px]"><h1 className="text-[22px] font-semibold tracking-tight text-zinc-100">user_0x</h1><p className="mt-1 text-xs text-zinc-500">Member since 2022 · 1,248 solved</p></div>
-        <div className="h-11 w-px bg-[#26262a]" />
-        <div><div className="flex items-baseline gap-2"><span className="font-mono text-xl font-medium tabular-nums text-zinc-100">1842</span><span className="text-xs text-zinc-500">Peak <span className="font-mono text-zinc-300">1910</span></span><span className="rounded bg-[#1b1b1f] px-2 py-0.5 text-[11px] font-medium text-zinc-300">Expert</span></div><div className="mt-1 text-xs text-zinc-500">Global rank #3,412</div></div>
-        <div className="ml-auto flex items-center gap-3"><span className="hidden text-xs text-zinc-500 sm:inline-flex sm:items-center sm:gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Online</span><Button onClick={() => setSettingsOpen(true)} icon={<Settings size={14} />}>Settings</Button></div>
+        <Avatar size="lg" src={user?.picture} name={user?.name} className="rounded-xl" />
+        <div className="min-w-[150px]">
+          <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text)]">
+            {user?.name || 'user_0x'}
+          </h1>
+          <p className="mt-1 text-xs text-[var(--text-muted)]">
+            {user?.email ? `${user.email} · ` : ''}1,248 solved
+          </p>
+        </div>
+        <div className="h-10 w-px bg-[var(--border)]" />
+        <div>
+          <div className="flex items-baseline gap-2">
+            <span className="font-mono text-xl font-medium tabular-nums text-[var(--text)]">1842</span>
+            <span className="text-xs text-[var(--text-muted)]">
+              Peak <span className="font-mono text-[var(--text-prose)]">1910</span>
+            </span>
+            <span className="rounded border border-[var(--border)] bg-[var(--surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-prose)]">
+              Expert
+            </span>
+          </div>
+          <div className="mt-1 text-xs text-[var(--text-muted)]">Global rank #3,412</div>
+        </div>
+        <div className="ml-auto flex items-center gap-3">
+          <span className="hidden text-xs text-[var(--text-muted)] sm:inline-flex sm:items-center sm:gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--positive)]" />
+            Online
+          </span>
+          <Button size="sm" onClick={() => setSettingsOpen(true)} icon={<Settings size={13} />}>
+            Settings
+          </Button>
+        </div>
       </section>
 
       <RatingCurve mode={ratingMode} setMode={setRatingMode} />
@@ -147,15 +174,86 @@ function SettingsModal({ defaultLanguage, vimEnabled, verdictMode, customTemplat
   const [template, setTemplate] = useState(customTemplates[defaultLanguage] ?? defaultTemplates[defaultLanguage]);
   return (
     <div className="modal-backdrop fixed inset-0 z-[90] flex items-center justify-center p-4" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="modal-elevation w-full max-w-[480px] rounded-lg border border-[#323238] bg-[#17171a]" role="dialog" aria-modal="true" aria-label="Profile settings">
-        <div className="flex items-center justify-between border-b border-[#2c2c32] px-5 py-4"><div><h2 className="text-sm font-semibold text-zinc-100">Settings</h2><p className="mt-1 text-[10px] text-zinc-600">Editor preferences are shared across workspaces.</p></div><button onClick={onClose} className="rounded p-1 text-zinc-500 hover:bg-[#242428] hover:text-zinc-100"><X size={16} /></button></div>
-        <div className="space-y-5 px-5 py-5">
-          <label className="block text-xs text-zinc-400">Default language<select value={language} onChange={(event) => setLanguage(event.target.value as Language)} className="control mt-2 h-10 w-full rounded-md px-3 text-sm outline-none">{languageOptions.map((item) => <option key={item}>{item}</option>)}</select></label>
-          <label className="block text-xs text-zinc-400">Default template<select value={templateLanguage} onChange={(event) => { const nextLanguage = event.target.value as Language; setTemplateLanguage(nextLanguage); setTemplate(customTemplates[nextLanguage] ?? defaultTemplates[nextLanguage]); }} className="control mt-2 h-9 w-full rounded-md px-3 text-xs outline-none">{languageOptions.map((item) => <option key={item}>{item}</option>)}</select><textarea value={template} onChange={(event) => setTemplate(event.target.value)} spellCheck={false} className="mt-2 h-36 w-full resize-y rounded-md border border-[#303036] bg-[#101013] p-3 font-mono text-[11px] leading-5 text-zinc-300 outline-none focus:border-[#4a4a52]" aria-label={`${templateLanguage} default template`} /><span className="mt-1 block text-[10px] text-zinc-600">Workspace Reset restores this saved template for the selected language.</span></label>
-          <button onClick={() => setVim((value) => !value)} className="flex w-full items-center justify-between border-y border-[#2b2b30] py-3 text-left"><span><span className="block text-xs text-zinc-300">Enable Vim mode by default</span><span className="mt-1 block text-[10px] text-zinc-600">Use Vim key bindings in CodeMirror workspaces.</span></span><span className={`relative h-[18px] w-8 rounded-full border ${vim ? 'border-blue-500 bg-blue-500' : 'border-[#3d3d44] bg-[#28282d]'}`}><span className={`absolute left-[2px] top-[2px] h-3 w-3 rounded-full bg-zinc-100 transition-transform ${vim ? 'translate-x-[14px]' : 'translate-x-0'}`} /></span></button>
-          <div><span className="mb-2 block text-xs text-zinc-400">Default verdict mode</span><div className="grid grid-cols-2 gap-2">{(['Practice Assist', 'Contest Strict'] as VerdictMode[]).map((item) => <button key={item} onClick={() => setMode(item)} className={`h-9 rounded-md border text-xs ${mode === item ? 'border-blue-500/60 bg-blue-500/10 text-blue-200' : 'border-[#303036] text-zinc-500 hover:text-zinc-200'}`}>{item}</button>)}</div></div>
+      <div className="modal-elevation fade-in w-full max-w-[480px] rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)]" role="dialog" aria-modal="true" aria-label="Profile settings">
+        <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--text)]">Settings</h2>
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">Editor preferences are synced across workspaces.</p>
+          </div>
+          <button type="button" onClick={onClose} className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]" aria-label="Close">
+            <X size={15} />
+          </button>
         </div>
-        <div className="flex justify-end gap-2 border-t border-[#2c2c32] px-5 py-4"><Button onClick={onClose}>Cancel</Button><Button variant="primary" onClick={() => onSave({ defaultLanguage: language, vimEnabled: vim, verdictMode: mode }, templateLanguage, template)}>Save preferences</Button></div>
+        <div className="space-y-5 px-5 py-5">
+          <div>
+            <span className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">Default language</span>
+            <Select
+              ariaLabel="Default language"
+              value={language}
+              onChange={(val) => setLanguage(val as Language)}
+              options={[...languageOptions]}
+              className="w-full"
+              minWidthClass="w-full"
+            />
+          </div>
+          <div>
+            <span className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">Default template</span>
+            <Select
+              ariaLabel="Template language"
+              value={templateLanguage}
+              onChange={(val) => {
+                const nextLanguage = val as Language;
+                setTemplateLanguage(nextLanguage);
+                setTemplate(customTemplates[nextLanguage] ?? defaultTemplates[nextLanguage]);
+              }}
+              options={[...languageOptions]}
+              className="w-full"
+              minWidthClass="w-full"
+            />
+            <textarea
+              value={template}
+              onChange={(event) => setTemplate(event.target.value)}
+              spellCheck={false}
+              className="thin-scrollbar mt-2.5 h-36 w-full resize-y rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-3 font-mono text-[11.5px] leading-5 text-[var(--text-prose)] outline-none transition focus:border-[var(--accent)]"
+              aria-label={`${templateLanguage} default template`}
+            />
+            <span className="mt-1.5 block text-[11px] text-[var(--text-muted)]">
+              Workspace Reset restores this template for the selected language.
+            </span>
+          </div>
+          <div className="flex items-center justify-between border-y border-[var(--border)] py-3.5">
+            <div>
+              <span className="block text-xs font-medium text-[var(--text-prose)]">Enable Vim mode by default</span>
+              <span className="mt-0.5 block text-[11px] text-[var(--text-muted)]">Use Vim key bindings in CodeMirror workspaces.</span>
+            </div>
+            <Toggle checked={vim} onChange={setVim} />
+          </div>
+          <div>
+            <span className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">Default verdict mode</span>
+            <div className="grid grid-cols-2 gap-2">
+              {(['Practice Assist', 'Contest Strict'] as VerdictMode[]).map((item) => (
+                <button
+                  key={item}
+                  type="button"
+                  onClick={() => setMode(item)}
+                  className={`h-9 rounded-md border text-xs font-medium transition ${
+                    mode === item
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[#9ec2ff]'
+                      : 'border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {item}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-[var(--border)] bg-[var(--surface-0)] px-5 py-3.5">
+          <Button size="sm" onClick={onClose}>Cancel</Button>
+          <Button size="sm" variant="primary" onClick={() => onSave({ defaultLanguage: language, vimEnabled: vim, verdictMode: mode }, templateLanguage, template)}>
+            Save preferences
+          </Button>
+        </div>
       </div>
     </div>
   );

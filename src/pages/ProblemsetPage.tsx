@@ -1,23 +1,45 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronRight, Search } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { problems as fallbackProblems } from '../data/seed';
 import { useAppStore } from '../store/useAppStore';
-import { Button, StatusIcon } from '../components/primitives';
+import { Button, CheckerBadge, Select, StatusIcon, Toggle } from '../components/primitives';
 import { fetchProblems, type RemoteProblemSummary } from '../utils/api';
 
 type StatusFilter = 'All' | 'Solved' | 'Attempted' | 'Unseen';
 const PAGE_SIZE = 50;
 
+const CHECKER_TYPES = new Set(['exact', 'multi', 'yes_no', 'yes/no', 'float', 'standard', 'function']);
+
 function formatLimit(ms: number): string {
   return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
+}
+
+/**
+ * Extracts a clean, non-redundant setting label from raw problem tags,
+ * stripping duplicated checker names and awkward mid-word truncations.
+ */
+function extractSetting(tags: string[], outputType: string): string {
+  const normalizedType = (outputType || '').toLowerCase();
+  const candidate = tags.find((tag) => {
+    const clean = tag.trim().toLowerCase();
+    return clean && clean !== normalizedType && !CHECKER_TYPES.has(clean);
+  });
+  if (!candidate) return '';
+  const trimmed = candidate.trim();
+  // Clean up truncated phrases from raw metadata (e.g. "Neighborhood Study Club Partnerships in ")
+  const cleaned = trimmed.replace(/\s+(?:in|of|the|a|an|for|and|with|where|who|on|to|at|by)$/i, '').trim();
+  if (cleaned.length <= 42) return cleaned;
+  const slice = cleaned.slice(0, 42);
+  const lastSpace = slice.lastIndexOf(' ');
+  return `${(lastSpace > 20 ? slice.slice(0, lastSpace) : slice).trim()}…`;
 }
 
 export default function ProblemsetPage() {
   const submissions = useAppStore((state) => state.submissions);
   const [status, setStatus] = useState<StatusFilter>('All');
   const [outputType, setOutputType] = useState('All');
-  const [hideTags, setHideTags] = useState(false);
+  const [showContext, setShowContext] = useState(false);
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -94,7 +116,11 @@ export default function ProblemsetPage() {
       if (status === 'Solved' && problemStatus !== 'solved') return false;
       if (status === 'Attempted' && problemStatus !== 'attempted') return false;
       if (status === 'Unseen' && problemStatus !== 'unseen') return false;
-      if (!usingRemote && query && !`${problem.id} ${problem.title} ${problem.tags.join(' ')}`.toLowerCase().includes(query.toLowerCase())) {
+      if (
+        !usingRemote &&
+        query &&
+        !`${problem.id} ${problem.title} ${problem.tags.join(' ')}`.toLowerCase().includes(query.toLowerCase())
+      ) {
         return false;
       }
       return true;
@@ -105,6 +131,7 @@ export default function ProblemsetPage() {
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const rangeStart = totalCount === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
   const rangeEnd = Math.min(totalCount, (page - 1) * PAGE_SIZE + filtered.length);
+  const hasActiveFilters = status !== 'All' || outputType !== 'All' || queryInput.trim() !== '';
 
   const clearFilters = () => {
     setStatus('All');
@@ -115,86 +142,191 @@ export default function ProblemsetPage() {
   };
 
   return (
-    <div className="mx-auto w-full max-w-[1320px] px-5 pb-12 pt-8">
-      <div className="mb-5 flex flex-wrap items-baseline gap-3">
-        <h1 className="text-[22px] font-semibold tracking-tight text-zinc-100">Problemset</h1>
-        <span className="font-mono text-xs tabular-nums text-zinc-500">
-          {loading ? 'Loading...' : `${totalCount.toLocaleString()} ${usingRemote ? 'FIFO problems' : 'problems'}`}
-        </span>
+    <div className="mx-auto w-full max-w-[1180px] px-5 pb-14 pt-9">
+      <div className="mb-6 flex flex-wrap items-baseline justify-between gap-3">
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--text)]">Problemset</h1>
+          <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+            {loading ? '—' : `${totalCount.toLocaleString()} problems`}
+          </span>
+        </div>
       </div>
 
-      <section className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border border-[#242428] bg-[#131316] px-4 py-3" aria-label="Problem filters">
-        <select aria-label="Status" value={status} onChange={(event) => setStatus(event.target.value as StatusFilter)} className="control h-8 min-w-[116px] rounded-md px-2.5 text-xs outline-none">
-          {['All', 'Solved', 'Attempted', 'Unseen'].map((value) => <option key={value} value={value}>Status: {value}</option>)}
-        </select>
-        <select aria-label="Output type" value={outputType} onChange={(event) => { setOutputType(event.target.value); setPage(1); }} className="control h-8 min-w-[132px] rounded-md px-2.5 text-xs outline-none">
-          {['All', 'exact', 'multi', 'yes_no', 'float'].map((value) => <option key={value} value={value}>Checker: {value}</option>)}
-        </select>
-        <button onClick={() => setHideTags((value) => !value)} className="flex items-center gap-2 text-xs text-zinc-400 transition hover:text-zinc-100" aria-pressed={hideTags}>
-          <span className={`relative h-[18px] w-8 rounded-full border transition-colors ${hideTags ? 'border-emerald-500 bg-emerald-500/85' : 'border-[#414149] bg-[#252529]'}`}>
-            <span className={`absolute left-[2px] top-[2px] h-3 w-3 rounded-full bg-zinc-100 transition-transform ${hideTags ? 'translate-x-[14px]' : 'translate-x-0'}`} />
-          </span>
-          Hide Tags
-        </button>
-        <div className="ml-auto flex items-center gap-3">
+      {/* Unified toolbar with consistent 32px control rhythm */}
+      <section
+        className="panel mb-4 flex flex-wrap items-center gap-2.5 rounded-lg px-3 py-2.5"
+        aria-label="Problem filters"
+      >
+        <Select
+          ariaLabel="Status filter"
+          prefix="Status:"
+          value={status}
+          onChange={(v) => setStatus(v as StatusFilter)}
+          options={['All', 'Solved', 'Attempted', 'Unseen']}
+          minWidthClass="min-w-[126px]"
+        />
+        <Select
+          ariaLabel="Checker filter"
+          prefix="Checker:"
+          value={outputType}
+          onChange={(v) => {
+            setOutputType(v);
+            setPage(1);
+          }}
+          options={[
+            { value: 'All', label: 'All' },
+            { value: 'exact', label: 'exact' },
+            { value: 'multi', label: 'multi' },
+            { value: 'yes_no', label: 'yes/no' },
+            { value: 'float', label: 'float' },
+          ]}
+          minWidthClass="min-w-[132px]"
+        />
+        <div className="mx-1 hidden h-4 w-px bg-[var(--border)] sm:block" />
+        <Toggle checked={showContext} onChange={setShowContext} label="Show setting" />
+
+        <div className="ml-auto flex items-center gap-2">
           <div className="relative">
-            <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-600" />
-            <input value={queryInput} onChange={(event) => setQueryInput(event.target.value)} placeholder="Search ID or title..." className="h-8 w-[190px] rounded-md border border-[#2a2a2e] bg-[#18181b] pl-8 pr-2 text-xs text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-[#44444c]" />
+            <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              value={queryInput}
+              onChange={(event) => setQueryInput(event.target.value)}
+              placeholder="Search ID or title..."
+              className="h-8 w-[210px] rounded-md border border-[var(--border)] bg-[var(--surface-0)] pl-8 pr-7 text-xs text-[var(--text)] outline-none transition placeholder:text-[var(--text-muted)] focus:border-[var(--accent)]"
+            />
+            {queryInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQueryInput('');
+                  setQuery('');
+                  setPage(1);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text)]"
+                aria-label="Clear search"
+              >
+                <X size={12} />
+              </button>
+            )}
           </div>
-          <button onClick={clearFilters} className="text-xs text-zinc-500 transition hover:text-zinc-200">Clear filters</button>
+          {hasActiveFilters && (
+            <Button variant="ghost" size="sm" onClick={clearFilters}>
+              Reset
+            </Button>
+          )}
         </div>
       </section>
 
-      <div className="problemset-table overflow-x-auto rounded-lg border border-[#242428] bg-[#111114]">
-        <div className="min-w-[640px]">
-          <div className={`grid items-center border-b border-[#26262a] bg-[#151518] px-4 py-2.5 text-[11px] font-medium uppercase tracking-[.06em] text-zinc-500 ${hideTags ? 'grid-cols-[40px_112px_minmax(200px,1fr)_96px_116px]' : 'grid-cols-[40px_112px_minmax(200px,1fr)_minmax(160px,240px)_96px_116px]'}`}>
-            <span aria-label="Status"><Check size={13} /></span>
+      {/* Balanced, noise-free table with zero duplicate columns */}
+      <div className="problemset-table panel overflow-x-auto rounded-lg">
+        <div className="min-w-[600px]">
+          <div className="grid grid-cols-[44px_108px_minmax(240px,1fr)_96px_124px] items-center border-b border-[var(--border)] bg-[var(--surface-0)] px-4 py-2.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--text-muted)]">
+            <span className="flex items-center" aria-label="Status">
+              <Check size={12} />
+            </span>
             <span>ID</span>
             <span>Title</span>
-            {!hideTags && <span>Context</span>}
             <span>Checker</span>
             <span className="text-right">Limits</span>
           </div>
+
           {loading ? (
-            <div className="px-5 py-14 text-center text-sm text-zinc-500">Loading FIFO problemset...</div>
-          ) : (
-            filtered.map((problem) => {
-              const problemStatus = statuses.get(problem.id) ?? 'unseen';
-              return (
-                <Link
-                  key={problem.id}
-                  to={`/problems/${encodeURIComponent(problem.id)}`}
-                  className={`grid min-h-[46px] items-center border-b border-[#1e1e22] px-4 text-[13px] transition-colors last:border-b-0 hover:bg-[#17171b] ${hideTags ? 'grid-cols-[40px_112px_minmax(200px,1fr)_96px_116px]' : 'grid-cols-[40px_112px_minmax(200px,1fr)_minmax(160px,240px)_96px_116px]'}`}
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {Array.from({ length: 10 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="grid h-[48px] grid-cols-[44px_108px_minmax(240px,1fr)_96px_124px] items-center px-4"
                 >
-                  <span><StatusIcon status={problemStatus} /></span>
-                  <span className="font-mono text-[12px] text-zinc-400">{problem.id}</span>
-                  <span className="min-w-0 truncate pr-3 font-medium text-zinc-200">{problem.title}</span>
-                  {!hideTags && (
-                    <span className="flex min-w-0 gap-1.5 overflow-hidden pr-3">
-                      {problem.tags.slice(0, 2).map((tag) => (
-                        <span key={tag} className="truncate rounded bg-[#18181b] px-1.5 py-0.5 text-[10px] text-zinc-400">
-                          {tag}
-                        </span>
-                      ))}
+                  <span className="skeleton h-3 w-3 rounded-full" />
+                  <span className="skeleton h-3 w-16 rounded" />
+                  <span className="skeleton h-3.5 w-52 rounded" />
+                  <span className="skeleton h-4 w-12 rounded" />
+                  <span className="skeleton ml-auto h-3 w-16 rounded" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="divide-y divide-[var(--border-subtle)]">
+              {filtered.map((problem) => {
+                const problemStatus = statuses.get(problem.id) ?? 'unseen';
+                const setting = showContext ? extractSetting(problem.tags, problem.outputType) : '';
+                return (
+                  <Link
+                    key={problem.id}
+                    to={`/problems/${encodeURIComponent(problem.id)}`}
+                    className="group grid min-h-[48px] grid-cols-[44px_108px_minmax(240px,1fr)_96px_124px] items-center px-4 py-2.5 text-[13.5px] transition-colors hover:bg-[var(--surface-hover)]"
+                  >
+                    <span className="flex items-center">
+                      <StatusIcon status={problemStatus} />
                     </span>
-                  )}
-                  <span className="font-mono text-[11px] text-zinc-400">{problem.outputType}</span>
-                  <span className="text-right font-mono text-xs tabular-nums text-zinc-400">
-                    {formatLimit(problem.timeLimitMs)} · <span className="text-zinc-500">{problem.memoryLimitMb}MB</span>
-                  </span>
-                </Link>
-              );
-            })
+                    <span className="font-mono text-[12px] tabular-nums text-[var(--text-secondary)] transition-colors group-hover:text-[var(--text-prose)]">
+                      {problem.id}
+                    </span>
+                    <span className="min-w-0 pr-4">
+                      <span className="block truncate font-medium text-[var(--text)] transition-colors group-hover:text-white">
+                        {problem.title}
+                      </span>
+                      {setting && (
+                        <span className="mt-0.5 block truncate text-[11.5px] text-[var(--text-muted)]">
+                          {setting}
+                        </span>
+                      )}
+                    </span>
+                    <span>
+                      <CheckerBadge type={problem.outputType} />
+                    </span>
+                    <span className="text-right font-mono text-[12px] tabular-nums text-[var(--text-secondary)]">
+                      {formatLimit(problem.timeLimitMs)}
+                      <span className="mx-1.5 text-[var(--text-muted)]">·</span>
+                      <span className="text-[var(--text-muted)]">{problem.memoryLimitMb}MB</span>
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
           )}
+
           {!loading && filtered.length === 0 && (
-            <div className="px-5 py-14 text-center text-sm text-zinc-500">No problems match these filters.</div>
+            <div className="flex flex-col items-center justify-center px-5 py-16 text-center">
+              <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] text-[var(--text-muted)]">
+                <Search size={16} />
+              </div>
+              <p className="text-sm font-medium text-[var(--text-prose)]">No matching problems</p>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">Try clearing filters or searching another FIFO ID.</p>
+              {hasActiveFilters && (
+                <Button size="sm" className="mt-4" onClick={clearFilters}>
+                  Reset filters
+                </Button>
+              )}
+            </div>
           )}
-          <div className="flex min-h-11 items-center justify-between border-t border-[#222226] bg-[#131316] px-4 text-[11px] text-zinc-500">
-            <span>Showing {rangeStart}–{rangeEnd} of {totalCount.toLocaleString()} problems</span>
-            <div className="flex items-center gap-1">
-              <Button size="sm" className="h-7" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))} icon={<ChevronLeft size={12} />}>Previous</Button>
-              <span className="px-2 font-mono text-zinc-300">{page} / {totalPages}</span>
-              <Button size="sm" className="h-7" disabled={page >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>Next <ChevronRight size={12} /></Button>
+
+          <div className="flex min-h-11 items-center justify-between border-t border-[var(--border)] bg-[var(--surface-0)] px-4 text-[11.5px] text-[var(--text-muted)]">
+            <span className="tabular-nums">
+              Showing <span className="text-[var(--text-secondary)]">{rangeStart}–{rangeEnd}</span> of{' '}
+              <span className="text-[var(--text-secondary)]">{totalCount.toLocaleString()}</span>
+            </span>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                className="h-7 px-2 text-[11.5px]"
+                disabled={page <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                icon={<ChevronLeft size={12} />}
+              >
+                Prev
+              </Button>
+              <span className="min-w-[54px] text-center font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                {page} / {totalPages}
+              </span>
+              <Button
+                size="sm"
+                className="h-7 px-2 text-[11.5px]"
+                disabled={page >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Next <ChevronRight size={12} />
+              </Button>
             </div>
           </div>
         </div>

@@ -4,7 +4,7 @@ import { ArrowRight, ChevronDown, Search, Swords } from 'lucide-react';
 import { contests, problems, standingsUsers } from '../data/seed';
 import type { Submission } from '../data/types';
 import { useAppStore } from '../store/useAppStore';
-import { Button, RatingText, VerdictBadge, timeAgo } from '../components/primitives';
+import { Button, RatingText, Select, VerdictBadge, timeAgo } from '../components/primitives';
 
 const roundPoints = [100, 250, 500, 750, 1000];
 type StandingsFilter = 'All' | 'Virtual Ghost' | 'Friends';
@@ -99,7 +99,13 @@ function StandingsPage({ contest, problemEntries, users, filter, setFilter, sear
         <div className="inline-flex rounded-md border border-[#2c2c32] bg-[#18181b] p-0.5">{(['All', 'Virtual Ghost', 'Friends'] as StandingsFilter[]).map((item) => <button key={item} onClick={() => setFilter(item)} className={`rounded px-3 py-1.5 text-xs transition ${filter === item ? 'bg-[#2a2a2f] text-zinc-100' : 'text-zinc-500 hover:text-zinc-200'}`}>{item}</button>)}</div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative"><Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search handle..." className="h-8 w-[180px] rounded-md border border-[#2a2a2e] bg-[#141417] pl-8 pr-3 text-xs text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-[#494950]" /></div>
-          <select value={region} onChange={(event) => setRegion(event.target.value)} className="control h-8 rounded-md px-2.5 text-xs outline-none"><option>All regions</option><option>North America</option><option>Europe</option><option>Asia</option></select>
+          <Select
+            ariaLabel="Region filter"
+            value={region}
+            onChange={setRegion}
+            options={['All regions', 'North America', 'Europe', 'Asia']}
+            minWidthClass="min-w-[128px]"
+          />
           <button onClick={() => setVirtualView((value) => !value)} className="control inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs">{virtualView ? 'Virtual' : 'Official'} <ChevronDown size={13} className="text-zinc-500" /></button>
           <button onClick={() => setLiveUpdating((value) => !value)} className="control flex h-8 items-center gap-2 rounded-md px-2.5 text-xs"><span className={`h-1.5 w-1.5 rounded-full ${liveUpdating ? 'bg-emerald-400' : 'bg-zinc-600'}`} />{liveUpdating ? 'Live · 5s' : 'Paused'}</button>
         </div>
