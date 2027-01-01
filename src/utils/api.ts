@@ -1,25 +1,6 @@
 import type { Language, Submission } from '../data/types';
 import type { GoogleUser, Preferences } from '../store/useAppStore';
 
-const GUEST_ID_KEY = 'fifo-guest-id';
-
-function getGuestId(): string {
-  try {
-    let id = localStorage.getItem(GUEST_ID_KEY);
-    if (!id) {
-      id = `guest_${crypto.randomUUID()}`;
-      localStorage.setItem(GUEST_ID_KEY, id);
-    }
-    return id;
-  } catch {
-    return 'guest_default';
-  }
-}
-
-export function getActiveUserId(user: GoogleUser | null): string {
-  return user?.sub || getGuestId();
-}
-
 export interface RemoteUserState {
   drafts: Record<string, string>;
   languages: Record<string, Language>;
@@ -30,25 +11,67 @@ export interface RemoteUserState {
   updatedAt?: number;
 }
 
-export async function syncGoogleUser(user: GoogleUser): Promise<void> {
+export async function authenticateWithGoogle(credential: string): Promise<GoogleUser | null> {
   try {
-    await fetch('/api/users/sync', {
+    const res = await fetch('/api/auth/google', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(user),
+      body: JSON.stringify({ credential }),
     });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { user?: GoogleUser };
+    return data.user ?? null;
   } catch {
-    // Offline or local dev without Worker — keep local state usable
+    return null;
   }
 }
 
-export async function fetchRemoteState(user: GoogleUser | null): Promise<{
+export type CurrentUserResult =
+  | { status: 'authenticated'; user: GoogleUser }
+  | { status: 'unauthenticated' }
+  | { status: 'unavailable' };
+
+export async function fetchCurrentUser(): Promise<CurrentUserResult> {
+  try {
+    const res = await fetch('/api/auth/me', {
+      credentials: 'same-origin',
+    });
+    if (res.status === 401) {
+      return { status: 'unauthenticated' };
+    }
+    const contentType = res.headers.get('content-type') ?? '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return { status: 'unavailable' };
+    }
+    const data = (await res.json()) as { user?: GoogleUser };
+    if (!data.user?.sub) {
+      return { status: 'unauthenticated' };
+    }
+    return { status: 'authenticated', user: data.user };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
+export async function logoutSession(): Promise<void> {
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+    });
+  } catch {
+    // Offline or local dev without Worker
+  }
+}
+
+export async function fetchRemoteState(): Promise<{
   state: RemoteUserState | null;
   submissions: Submission[];
 } | null> {
   try {
     const res = await fetch('/api/state', {
-      headers: { 'X-User-Id': getActiveUserId(user) },
+      credentials: 'same-origin',
     });
     if (!res.ok) return null;
     return (await res.json()) as { state: RemoteUserState | null; submissions: Submission[] };
@@ -58,15 +81,14 @@ export async function fetchRemoteState(user: GoogleUser | null): Promise<{
 }
 
 export async function pushRemoteState(
-  user: GoogleUser | null,
   payload: Omit<RemoteUserState, 'updatedAt'>,
 ): Promise<void> {
   try {
     await fetch('/api/state', {
       method: 'PUT',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        'X-User-Id': getActiveUserId(user),
       },
       body: JSON.stringify(payload),
     });
@@ -75,16 +97,13 @@ export async function pushRemoteState(
   }
 }
 
-export async function pushRemoteSubmission(
-  user: GoogleUser | null,
-  submission: Submission,
-): Promise<void> {
+export async function pushRemoteSubmission(submission: Submission): Promise<void> {
   try {
     await fetch('/api/submissions', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        'X-User-Id': getActiveUserId(user),
       },
       body: JSON.stringify(submission),
     });
@@ -154,7 +173,6 @@ export async function fetchProblemDetail(
 }
 
 export async function fetchSubmissions(
-  user: GoogleUser | null,
   params?: { mine?: boolean; problemId?: string },
 ): Promise<Submission[] | null> {
   try {
@@ -163,7 +181,7 @@ export async function fetchSubmissions(
     if (params?.problemId) sp.set('problemId', params.problemId);
     const qs = sp.toString();
     const res = await fetch(`/api/submissions${qs ? `?${qs}` : ''}`, {
-      headers: { 'X-User-Id': getActiveUserId(user) },
+      credentials: 'same-origin',
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { submissions?: Submission[] };

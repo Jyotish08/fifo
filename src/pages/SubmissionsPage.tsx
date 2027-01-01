@@ -26,8 +26,15 @@ export default function SubmissionsPage() {
 
   useEffect(() => {
     let active = true;
+    if (mineOnly && !user) {
+      setRemoteSubmissions([]);
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
     setLoading(true);
-    void fetchSubmissions(user, { mine: mineOnly }).then((rows) => {
+    void fetchSubmissions({ mine: mineOnly }).then((rows) => {
       if (!active) return;
       if (rows) setRemoteSubmissions(rows);
       setLoading(false);
@@ -381,16 +388,27 @@ function SubmissionDrawer({
           <div className="border-b border-[var(--border)] bg-[var(--surface-0)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
             {filename}
           </div>
-          <CodeViewer code={submission.code} className="min-h-0 flex-1" />
+          <CodeViewer
+            code={submission.code || '// Source code is private for other users.'}
+            className="min-h-0 flex-1"
+          />
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2 border-t border-[var(--border)] bg-[var(--surface-0)] p-4">
-        <Button size="sm" variant="primary" onClick={onOpenWorkspace} icon={<ExternalLink size={12} />}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!submission.code}
+          onClick={onOpenWorkspace}
+          icon={<ExternalLink size={12} />}
+        >
           Open in Workspace
         </Button>
         <Button
           size="sm"
+          disabled={!submission.code}
           onClick={() => {
+            if (!submission.code) return;
             void navigator.clipboard?.writeText(submission.code);
             setCodeCopied(true);
             window.setTimeout(() => setCodeCopied(false), 1200);
