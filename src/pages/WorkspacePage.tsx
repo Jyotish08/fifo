@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clipboard,
+  Loader2,
   MessageSquare,
   Plus,
   Sparkles,
@@ -18,7 +19,12 @@ import { detectMultiTest, getStarterTemplate } from '../data/templates';
 import EditorPane from '../components/workspace/EditorPane';
 import SplitHandle from '../components/workspace/SplitHandle';
 import type { DiscussThread, Language, Problem, Verdict } from '../data/types';
-import { draftKey, useAppStore } from '../store/useAppStore';
+import {
+  draftKey,
+  useAppStore,
+  type WorkspaceCaseOutcome,
+  type WorkspaceExecutionState,
+} from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
 import { executeCode } from '../utils/api';
@@ -36,6 +42,9 @@ type RunResult = {
   stderr?: string;
   exitCode?: number;
   caseLabel?: string;
+  passedCount?: number;
+  totalCases?: number;
+  outcomes?: WorkspaceCaseOutcome[];
 };
 type CustomCase = { id: string; label: string; input: string };
 type ExtendedProblem = WorkspaceProblem;
@@ -137,6 +146,12 @@ export default function WorkspacePage() {
   const updateDraft = useAppStore((state) => state.updateDraft);
   const setLanguage = useAppStore((state) => state.setLanguage);
   const addSubmission = useAppStore((state) => state.addSubmission);
+  const workspaceExecution = useAppStore((state) => state.workspaceExecution);
+  const startWorkspaceExecution = useAppStore((state) => state.startWorkspaceExecution);
+  const setWorkspaceExecutionCase = useAppStore((state) => state.setWorkspaceExecutionCase);
+  const finishWorkspaceExecution = useAppStore((state) => state.finishWorkspaceExecution);
+  const resetWorkspaceExecution = useAppStore((state) => state.resetWorkspaceExecution);
+  const executionIdRef = useRef(0);
   // Always honor the user's sticky global language preference across problems
   const language = preferences.defaultLanguage;
   const contestId = layoutContestId ?? undefined;
@@ -148,6 +163,10 @@ export default function WorkspacePage() {
 
   const [leftWidth, setLeftWidth] = useState(47);
   const [drawerHeight, setDrawerHeight] = useState(264);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 640px)').matches : false,
+  );
+  const [mobilePane, setMobilePane] = useState<'problem' | 'code'>('problem');
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('Statement');
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [runnerTab, setRunnerTab] = useState<'Testcases' | 'Test Result'>('Testcases');
@@ -155,8 +174,6 @@ export default function WorkspacePage() {
   const [customCases, setCustomCases] = useState<CustomCase[]>([]);
   const [sampleOverrides, setSampleOverrides] = useState<Record<number, string>>({});
   const [runResult, setRunResult] = useState<RunResult | null>(null);
-  const [running, setRunning] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState('');
   const [revealedHints, setRevealedHints] = useState<number[]>([]);
   const [inlineSubmission, setInlineSubmission] = useState<string | null>(null);
@@ -172,11 +189,28 @@ export default function WorkspacePage() {
   const localSubmissions = submissions.filter((submission) => submission.problemId === problem.id && submission.mine);
 
   useEffect(() => {
+    const mq = window.matchMedia('(max-width: 640px)');
+    const onChange = (event: MediaQueryListEvent) => setIsMobile(event.matches);
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    executionIdRef.current += 1;
+    resetWorkspaceExecution();
     setSampleOverrides({});
     setCustomCases([]);
     setSelectedCaseKey(validSamples.length > 0 ? 'sample-0' : 'custom-empty');
     setRunResult(null);
-  }, [problem.id, remoteProblem?.id]);
+  }, [problem.id, remoteProblem?.id, resetWorkspaceExecution]);
+
+  useEffect(() => {
+    return () => {
+      executionIdRef.current += 1;
+      useAppStore.getState().resetWorkspaceExecution();
+    };
+  }, []);
 
   useEffect(() => {
     const state = location.state as { code?: string; language?: Language } | null;
@@ -237,9 +271,11 @@ export default function WorkspacePage() {
   }, []);
 
   async function runCode() {
-    if (running || submitting) return;
+    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
+    const runId = ++executionIdRef.current;
     const source = getCurrentCode();
-    setRunning(true);
+    startWorkspaceExecution('running', 1);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -251,37 +287,45 @@ export default function WorkspacePage() {
       ? activeCustomCase?.label ?? 'Custom'
       : `Sample ${activeSampleIdx + 1}${inputModified ? ' (edited)' : ''}`;
 
-    const res = await executeCode({
-      language,
-      source,
-      stdin: activeInput,
-      expected,
-      checkerType: problem.outputType ?? 'exact',
-    });
+    try {
+      const res = await executeCode({
+        language,
+        source,
+        stdin: activeInput,
+        expected,
+        checkerType: problem.outputType ?? 'exact',
+      });
+      if (executionIdRef.current !== runId) return;
 
-    setRunResult({
-      verdict: res.verdict,
-      reason: res.reason,
-      timeMs: res.wallMs,
-      cpuMs: res.cpuMs,
-      input: activeInput,
-      expected,
-      actual: res.stdout,
-      stderr: res.stderr,
-      exitCode: res.exitCode,
-      caseLabel,
-    });
-    setRunning(false);
+      setRunResult({
+        verdict: res.verdict,
+        reason: res.reason,
+        timeMs: res.wallMs,
+        cpuMs: res.cpuMs,
+        input: activeInput,
+        expected,
+        actual: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode,
+        caseLabel,
+      });
+    } finally {
+      if (executionIdRef.current === runId) {
+        finishWorkspaceExecution();
+      }
+    }
   }
 
   async function submitCode() {
-    if (submitting || running) return;
+    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
     if (validSamples.length === 0) {
       notify('No test cases available to judge this problem yet.');
       return;
     }
+    const runId = ++executionIdRef.current;
     const source = getCurrentCode();
-    setSubmitting(true);
+    startWorkspaceExecution('submitting', validSamples.length);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -291,74 +335,111 @@ export default function WorkspacePage() {
     let maxWallMs = 0;
     let lastResult: RunResult | null = null;
     let passedCount = 0;
+    const caseOutcomes: WorkspaceCaseOutcome[] = validSamples.map((_, idx) => ({
+      index: idx + 1,
+      status: 'pending',
+    }));
 
-    for (let i = 0; i < validSamples.length; i++) {
-      const sample = validSamples[i];
-      const res = await executeCode({
-        language,
-        source,
-        stdin: sample.input,
-        expected: sample.output,
-        checkerType: problem.outputType ?? 'exact',
-      });
-      maxWallMs = Math.max(maxWallMs, res.wallMs);
-      lastResult = {
-        verdict: res.verdict,
-        reason: res.reason,
-        timeMs: res.wallMs,
-        cpuMs: res.cpuMs,
-        input: sample.input,
-        expected: sample.output,
-        actual: res.stdout,
-        stderr: res.stderr,
-        exitCode: res.exitCode,
-        caseLabel: `Sample ${i + 1} / ${validSamples.length}`,
-      };
-      if (res.verdict === 'Accepted') {
-        passedCount += 1;
-      } else {
-        finalVerdict = res.verdict === 'Ran' ? 'Wrong Answer' : res.verdict;
-        failedTest = i + 1;
-        break;
+    try {
+      for (let i = 0; i < validSamples.length; i++) {
+        if (executionIdRef.current !== runId) return;
+        const sample = validSamples[i];
+        caseOutcomes[i] = { index: i + 1, status: 'running' };
+        setWorkspaceExecutionCase(i, { status: 'running' });
+
+        const res = await executeCode({
+          language,
+          source,
+          stdin: sample.input,
+          expected: sample.output,
+          checkerType: problem.outputType ?? 'exact',
+        });
+        if (executionIdRef.current !== runId) return;
+
+        maxWallMs = Math.max(maxWallMs, res.wallMs);
+        const passed = res.verdict === 'Accepted';
+        caseOutcomes[i] = {
+          index: i + 1,
+          status: passed ? 'passed' : 'failed',
+          verdict: res.verdict,
+          timeMs: res.wallMs,
+        };
+        setWorkspaceExecutionCase(i, {
+          status: passed ? 'passed' : 'failed',
+          verdict: res.verdict,
+          timeMs: res.wallMs,
+        });
+
+        lastResult = {
+          verdict: res.verdict,
+          reason: res.reason,
+          timeMs: res.wallMs,
+          cpuMs: res.cpuMs,
+          input: sample.input,
+          expected: sample.output,
+          actual: res.stdout,
+          stderr: res.stderr,
+          exitCode: res.exitCode,
+          caseLabel: `Sample ${i + 1} / ${validSamples.length}`,
+        };
+        if (passed) {
+          passedCount += 1;
+        } else {
+          finalVerdict = res.verdict === 'Ran' ? 'Wrong Answer' : res.verdict;
+          failedTest = i + 1;
+          break;
+        }
       }
-    }
 
-    const submission = addSubmission({
-      problemId: problem.id,
-      user: user?.name || 'Guest',
-      language,
-      verdict: finalVerdict,
-      timeMs: maxWallMs,
-      memoryMb: 0,
-      code: source,
-      testCount: validSamples.length,
-      ...(failedTest ? { failedTest } : {}),
-      compiler: compilerFor[language],
-    });
+      if (executionIdRef.current !== runId) return;
 
-    setSubmitting(false);
-    if (lastResult && (!strictMode || finalVerdict === 'Accepted')) {
-      setRunResult(lastResult);
-    } else if (lastResult) {
-      setRunResult({
-        ...lastResult,
+      const submission = addSubmission({
+        problemId: problem.id,
+        user: user?.name || 'Guest',
+        language,
         verdict: finalVerdict,
-        caseLabel: `Sample ${failedTest ?? 1} / ${validSamples.length}`,
+        timeMs: maxWallMs,
+        memoryMb: 0,
+        code: source,
+        testCount: validSamples.length,
+        ...(failedTest ? { failedTest } : {}),
+        compiler: compilerFor[language],
       });
-    }
 
-    if (finalVerdict === 'Accepted') {
-      notify(`Accepted (${passedCount}/${validSamples.length} samples) · #${submission.id}`);
-    } else {
-      notify(`${finalVerdict}${failedTest ? ` on sample ${failedTest}` : ''} · #${submission.id}`);
+      const summaryFields = {
+        passedCount,
+        totalCases: validSamples.length,
+        outcomes: caseOutcomes,
+      };
+      if (lastResult && (!strictMode || finalVerdict === 'Accepted')) {
+        setRunResult({ ...lastResult, ...summaryFields });
+      } else if (lastResult) {
+        setRunResult({
+          ...lastResult,
+          ...summaryFields,
+          verdict: finalVerdict,
+          caseLabel: `Sample ${failedTest ?? 1} / ${validSamples.length}`,
+        });
+      }
+
+      if (finalVerdict === 'Accepted') {
+        notify(`Accepted (${passedCount}/${validSamples.length} samples) · #${submission.id}`);
+      } else {
+        notify(`${finalVerdict}${failedTest ? ` on sample ${failedTest}` : ''} · #${submission.id}`);
+      }
+    } finally {
+      if (executionIdRef.current === runId) {
+        finishWorkspaceExecution();
+      }
     }
   }
 
   const loadSample = useCallback((index: number) => {
     setSelectedCaseKey(`sample-${index}`);
+    if (isMobile) setMobilePane('code');
     setDrawerOpen(true);
     setRunnerTab('Testcases');
-  }, []);
+  }, [isMobile]);
 
   const handleEditorReset = useCallback(() => {
     notify('Reset to template');
@@ -384,14 +465,56 @@ export default function WorkspacePage() {
   const setHintVisible = (index: number) =>
     setRevealedHints((items) => (items.includes(index) ? items : [...items, index]));
 
+  const showLeftPane = isMobile ? true : !focusMode;
+  const hideLeftPane = isMobile && mobilePane !== 'problem';
+  const hideCodePane = isMobile && mobilePane !== 'code';
+
   return (
-    <div className="flex h-[calc(100vh-48px)] min-h-[560px] overflow-hidden bg-[var(--canvas)]">
-      <div className="flex min-w-0 flex-1 overflow-hidden">
-        {!focusMode && (
+    <div className="flex h-[calc(100vh-48px)] min-h-[560px] flex-col overflow-hidden bg-[var(--canvas)]">
+      {isMobile && (
+        <div className="flex h-10 shrink-0 items-center border-b border-[var(--border)] bg-[var(--surface-0)] px-3">
+          <div
+            role="tablist"
+            aria-label="Workspace pane"
+            className="grid w-full grid-cols-2 rounded-md border border-[var(--border)] bg-[var(--surface-1)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'problem'}
+              onClick={() => setMobilePane('problem')}
+              className={`h-7 rounded-[5px] text-xs font-medium transition-colors ${
+                mobilePane === 'problem'
+                  ? 'bg-[var(--surface-3)] text-[var(--text)] shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
+              }`}
+            >
+              Problem
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobilePane === 'code'}
+              onClick={() => setMobilePane('code')}
+              className={`h-7 rounded-[5px] text-xs font-medium transition-colors ${
+                mobilePane === 'code'
+                  ? 'bg-[var(--surface-3)] text-[var(--text)] shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
+              }`}
+            >
+              Code
+            </button>
+          </div>
+        </div>
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {showLeftPane && (
           <LeftWorkspacePane
             problem={problem}
             loading={problemLoading && !activeProblem}
             width={leftWidth}
+            isMobile={isMobile}
+            hidden={hideLeftPane}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
             submissions={localSubmissions}
@@ -406,7 +529,7 @@ export default function WorkspacePage() {
             extraThreads={createdThreads}
           />
         )}
-        {!focusMode && (
+        {!focusMode && !isMobile && (
           <SplitHandle
             axis="x"
             onResize={(x, _y, box) =>
@@ -414,7 +537,11 @@ export default function WorkspacePage() {
             }
           />
         )}
-        <section className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)]">
+        <section
+          className={`min-w-0 flex-1 flex-col overflow-hidden bg-[var(--canvas)] ${
+            hideCodePane ? 'hidden' : 'flex'
+          }`}
+        >
           <EditorPane
             problemId={problem.id}
             language={language}
@@ -451,8 +578,7 @@ export default function WorkspacePage() {
               setInputValue={setActiveInput}
               isCustom={activeIsCustom}
               result={runResult}
-              running={running || submitting}
-              runningLabel={submitting ? 'Judging sample tests on Piston…' : 'Running on Piston…'}
+              execution={workspaceExecution}
             />
           ) : (
             <button
@@ -538,6 +664,8 @@ function LeftWorkspacePane({
   problem,
   loading,
   width,
+  isMobile,
+  hidden = false,
   activeTab,
   setActiveTab,
   submissions,
@@ -554,6 +682,8 @@ function LeftWorkspacePane({
   problem: ExtendedProblem;
   loading: boolean;
   width: number;
+  isMobile: boolean;
+  hidden?: boolean;
   activeTab: WorkspaceTab;
   setActiveTab: (tab: WorkspaceTab) => void;
   submissions: ReturnType<typeof useAppStore.getState>['submissions'];
@@ -570,29 +700,38 @@ function LeftWorkspacePane({
   const tabs: WorkspaceTab[] = ['Statement', 'Editorial', 'Submissions', 'Discuss / Hacks'];
   return (
     <section
-      className="workspace-left flex min-w-[340px] shrink-0 flex-col overflow-hidden bg-[var(--surface-1)]"
-      style={{ width: `${width}%` }}
+      className={`workspace-left @container shrink-0 flex-col overflow-hidden bg-[var(--surface-1)] ${
+        hidden ? 'hidden' : 'flex'
+      } ${isMobile ? 'w-full min-w-0 flex-1' : 'min-w-[280px] lg:min-w-[340px]'}`}
+      style={isMobile ? undefined : { width: `${width}%` }}
     >
-      <div className="flex h-11 shrink-0 items-stretch gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-0)] px-3">
+      <div className="flex h-11 shrink-0 items-stretch gap-0.5 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface-0)] px-2 @[420px]:gap-1 @[420px]:px-3">
         {tabs.map((tab) => (
           <button
             key={tab}
             type="button"
             onClick={() => setActiveTab(tab)}
-            className={`relative whitespace-nowrap px-3 text-[12px] font-medium transition-colors ${
+            className={`relative whitespace-nowrap px-2 text-[12px] font-medium transition-colors @[420px]:px-3 ${
               activeTab === tab
                 ? 'text-[var(--text)]'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-prose)]'
             }`}
           >
-            {tab}
+            {tab === 'Discuss / Hacks' ? (
+              <>
+                <span className="hidden @[420px]:inline">Discuss / Hacks</span>
+                <span className="@[420px]:hidden">Discuss</span>
+              </>
+            ) : (
+              tab
+            )}
             {activeTab === tab && (
-              <span className="absolute inset-x-2.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)]" />
+              <span className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-[var(--accent)] @[420px]:inset-x-2.5" />
             )}
           </button>
         ))}
       </div>
-      <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-7 py-6">
+      <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6 sm:py-6 lg:px-7">
         {activeTab === 'Statement' &&
           (loading ? (
             <StatementSkeleton />
@@ -938,8 +1077,7 @@ function RunnerDrawer({
   setInputValue,
   isCustom,
   result,
-  running,
-  runningLabel,
+  execution,
 }: {
   height: number;
   samples: Problem['samples'];
@@ -955,9 +1093,10 @@ function RunnerDrawer({
   setInputValue: (value: string) => void;
   isCustom: boolean;
   result: RunResult | null;
-  running: boolean;
-  runningLabel: string;
+  execution: WorkspaceExecutionState;
 }) {
+  const isBusy = execution.status !== 'idle';
+  const isSubmitting = execution.status === 'submitting';
   return (
     <section
       style={{ height }}
@@ -1079,11 +1218,53 @@ function RunnerDrawer({
         </div>
       ) : (
         <div className="thin-scrollbar min-h-0 flex-1 overflow-auto p-3.5">
-          {running ? (
-            <div className="flex h-full items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)]">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
-              {runningLabel}
-            </div>
+          {isBusy ? (
+            isSubmitting && execution.totalCases > 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-[var(--text-secondary)]">
+                <div className="flex items-center gap-2.5">
+                  <Loader2 size={14} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+                  <span className="font-medium text-[var(--text)]">
+                    Judging sample {Math.max(1, execution.currentCase)} of {execution.totalCases}
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                    ({execution.passedCount}/{execution.totalCases} passed)
+                  </span>
+                </div>
+                {execution.outcomes.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {execution.outcomes.map((item) => (
+                      <span
+                        key={item.index}
+                        className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                          item.status === 'passed'
+                            ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--positive)]'
+                            : item.status === 'failed'
+                              ? 'border-red-500/25 bg-red-500/10 text-[var(--negative)]'
+                              : item.status === 'running'
+                                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--text)]'
+                                : 'border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {item.status === 'passed' && <Check size={10} strokeWidth={2.5} aria-hidden="true" />}
+                        {item.status === 'failed' && <X size={10} strokeWidth={2.5} aria-hidden="true" />}
+                        {item.status === 'running' && (
+                          <Loader2 size={10} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+                        )}
+                        {item.status === 'pending' && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]/50" aria-hidden="true" />
+                        )}
+                        Sample {item.index}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex h-full items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+                Running on Piston…
+              </div>
+            )
           ) : !result ? (
             <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
               <span className="text-xs font-medium text-[var(--text-secondary)]">No run output yet</span>
@@ -1093,6 +1274,11 @@ function RunnerDrawer({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
                 <VerdictBadge verdict={result.verdict} />
+                {typeof result.totalCases === 'number' && result.totalCases > 0 && (
+                  <span className="rounded-[5px] border border-[var(--border)] bg-[var(--surface-2)] px-2 py-[2px] font-mono text-[11px] tabular-nums text-[var(--text-prose)]">
+                    {result.passedCount ?? 0}/{result.totalCases} samples passed
+                  </span>
+                )}
                 <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
                   {result.timeMs} ms wall{typeof result.cpuMs === 'number' ? ` · ${result.cpuMs} ms cpu` : ''}
                 </span>
@@ -1101,6 +1287,30 @@ function RunnerDrawer({
                 )}
                 <span className="ml-auto text-[11px] text-[var(--text-muted)]">{result.caseLabel}</span>
               </div>
+
+              {result.outcomes && result.outcomes.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {result.outcomes.map((item) => (
+                    <span
+                      key={item.index}
+                      className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                        item.status === 'passed'
+                          ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--positive)]'
+                          : item.status === 'failed'
+                            ? 'border-red-500/25 bg-red-500/10 text-[var(--negative)]'
+                            : 'border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {item.status === 'passed' && <Check size={10} strokeWidth={2.5} aria-hidden="true" />}
+                      {item.status === 'failed' && <X size={10} strokeWidth={2.5} aria-hidden="true" />}
+                      {item.status === 'pending' && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]/40" aria-hidden="true" />
+                      )}
+                      Sample {item.index}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {result.stderr && (
                 <div className="rounded-lg border border-red-500/25 bg-red-500/[0.05] p-2.5 text-[11.5px]">

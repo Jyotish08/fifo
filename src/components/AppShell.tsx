@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronLeft, ChevronRight, Clock3, Play, Search, Send } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Clock3, Loader2, Play, Search, Send } from 'lucide-react';
 import { contests, problems } from '../data/seed';
 import type { Problem } from '../data/types';
 import { useAppStore, type VerdictMode } from '../store/useAppStore';
-import { Avatar, Button, CheckerBadge, Logo, RatingText, Select, Toggle } from './primitives';
+import { Avatar, Button, CheckerBadge, Logo, Popover, RatingText, Select, Toggle } from './primitives';
 import { CommandPalette } from './CommandPalette';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { fetchProblemDetail, type RemoteProblemDetail } from '../utils/api';
@@ -248,13 +248,23 @@ function WorkspaceHeader({
 
   const breadcrumbHref = contestId ? `/contests/${encodeURIComponent(contestId)}` : '/problems';
   const breadcrumbLabel = contestId ? `Round #${contestId}` : 'Problems';
-  const [modeMenu, setModeMenu] = useState(false);
+  const [activePopover, setActivePopover] = useState<'mode' | null>(null);
   const mode = useAppStore((state) => state.preferences.verdictMode);
   const setMode = useAppStore((state) => state.setVerdictMode);
+  const executionStatus = useAppStore((state) => state.workspaceExecution.status);
+  const isBusy = executionStatus !== 'idle';
+  const isRunning = executionStatus === 'running';
+  const isSubmitting = executionStatus === 'submitting';
+
+  useEffect(() => {
+    if (isBusy && activePopover === 'mode') {
+      setActivePopover(null);
+    }
+  }, [isBusy, activePopover]);
 
   const chooseMode = (nextMode: VerdictMode) => {
     setMode(nextMode);
-    setModeMenu(false);
+    setActivePopover(null);
   };
 
   return (
@@ -262,9 +272,9 @@ function WorkspaceHeader({
       <Link to="/problems" className="mr-3.5 flex shrink-0 items-center">
         <Logo compact />
       </Link>
-      <span className="mr-3.5 h-4 w-px bg-[var(--border)]" />
-      <div className="workspace-breadcrumb flex min-w-0 items-center gap-2 overflow-hidden text-[12px]">
-        <Link to={breadcrumbHref} className="shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)]">
+      <span className="mr-1.5 h-4 w-px shrink-0 bg-[var(--border)] sm:mr-3.5" />
+      <div className="workspace-breadcrumb flex min-w-0 items-center gap-1.5 overflow-hidden text-[12px] sm:gap-2">
+        <Link to={breadcrumbHref} className="hidden shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)] sm:inline">
           {breadcrumbLabel}
         </Link>
         <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
@@ -301,10 +311,10 @@ function WorkspaceHeader({
             </span>
           )}
         </div>
-        <span className="text-[var(--text-muted)]/60">/</span>
-        <span className="truncate font-medium text-[var(--text)]">
-          <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">{problemId}</span>
-          {problemTitle && <span className="ml-2">{problemTitle}</span>}
+        <span className="hidden text-[var(--text-muted)]/60 sm:inline">/</span>
+        <span className="flex min-w-0 items-center font-medium text-[var(--text)]">
+          <span className="shrink-0 font-mono text-[11.5px] text-[var(--text-secondary)]">{problemId}</span>
+          {problemTitle && <span className="ml-1.5 truncate sm:ml-2">{problemTitle}</span>}
         </span>
         {problemRating > 0 ? (
           <span className="hidden shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium sm:inline">
@@ -317,10 +327,10 @@ function WorkspaceHeader({
         ) : null}
       </div>
 
-      <div className="ml-auto flex shrink-0 items-center gap-2">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5 lg:gap-2">
         <WorkspaceTimer />
 
-        <div className="hidden lg:flex">
+        <div className="hidden md:flex">
           <Toggle checked={focusMode} onChange={setFocusMode} label="Focus" />
         </div>
 
@@ -328,8 +338,18 @@ function WorkspaceHeader({
 
         <Button
           size="sm"
-          onClick={() => dispatchAction('run')}
-          icon={<Play size={11} />}
+          disabled={isBusy}
+          aria-busy={isRunning}
+          onClick={() => {
+            if (!isBusy) dispatchAction('run');
+          }}
+          icon={
+            isRunning ? (
+              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Play size={11} aria-hidden="true" />
+            )
+          }
           aria-label="Run tests"
         >
           Run
@@ -340,39 +360,51 @@ function WorkspaceHeader({
             size="sm"
             variant="primary"
             className="rounded-r-none"
-            onClick={() => dispatchAction('submit')}
-            icon={<Send size={11} />}
+            disabled={isBusy}
+            aria-busy={isSubmitting}
+            onClick={() => {
+              if (!isBusy) dispatchAction('submit');
+            }}
+            icon={
+              isSubmitting ? (
+                <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <Send size={11} aria-hidden="true" />
+              )
+            }
             aria-label="Submit solution"
           >
             Submit
           </Button>
-          <button
-            type="button"
-            onClick={() => setModeMenu((value) => !value)}
-            className="primary flex h-8 items-center rounded-l-none rounded-r-md border-l border-white/20 px-1.5"
-            aria-label="Choose submit mode"
+          <Popover
+            open={activePopover === 'mode'}
+            onOpenChange={(next) =>
+              setActivePopover((curr) => (next ? 'mode' : curr === 'mode' ? null : curr))
+            }
+            triggerDisabled={isBusy}
+            triggerAriaLabel="Choose submit mode"
+            className="flex h-8"
+            triggerClassName="primary flex h-8 items-center rounded-l-none rounded-r-md border-l border-white/20 px-1.5 disabled:cursor-not-allowed disabled:opacity-45"
+            contentClassName="w-44"
+            trigger={<ChevronDown size={12} />}
           >
-            <ChevronDown size={12} />
-          </button>
-          {modeMenu && (
-            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-44 rounded-lg border border-[#323642] bg-[#191b22] p-1">
-              {(['Practice Assist', 'Contest Strict'] as VerdictMode[]).map((item) => (
-                <button
-                  key={item}
-                  type="button"
-                  onClick={() => chooseMode(item)}
-                  className={`flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-xs transition ${
-                    mode === item
-                      ? 'bg-[#1f2f4d] font-medium text-[#9ec2ff]'
-                      : 'text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {item}
-                  {mode === item && <span className="text-[var(--accent)]">✓</span>}
-                </button>
-              ))}
-            </div>
-          )}
+            {(['Practice Assist', 'Contest Strict'] as VerdictMode[]).map((item) => (
+              <button
+                key={item}
+                type="button"
+                role="menuitem"
+                onClick={() => chooseMode(item)}
+                className={`flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-xs transition ${
+                  mode === item
+                    ? 'bg-[#1f2f4d] font-medium text-[#9ec2ff]'
+                    : 'text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]'
+                }`}
+              >
+                {item}
+                {mode === item && <span className="text-[var(--accent)]">✓</span>}
+              </button>
+            ))}
+          </Popover>
         </div>
 
         <button
@@ -531,13 +563,17 @@ export function AppLayout() {
       if (command && event.shiftKey && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        dispatchAction('submit');
+        if (useAppStore.getState().workspaceExecution.status === 'idle') {
+          dispatchAction('submit');
+        }
         return;
       }
       if (command && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        dispatchAction('run');
+        if (useAppStore.getState().workspaceExecution.status === 'idle') {
+          dispatchAction('run');
+        }
         return;
       }
       if (command && event.key === '\\') {

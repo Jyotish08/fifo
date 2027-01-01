@@ -146,57 +146,65 @@ const EditorPane = memo(function EditorPane({
 
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-[var(--border)] bg-[var(--surface-0)] px-3.5 text-xs">
-        <span className="inline-flex h-7 items-center gap-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface-1)] px-2.5 font-mono text-[11.5px] text-[var(--text-prose)]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]/80" />
-          {langs[language][1]}
-        </span>
-
-        <div className="ml-auto flex items-center gap-2.5">
-          <Select
-            ariaLabel="Editor language"
-            value={language}
-            onChange={(v) => {
-              flushDraft(true);
-              const next = v as Language;
-              setLanguage(problemId, next);
-              // Persist choice across problems so switching language sticks
-              updatePreferences({ defaultLanguage: next });
-            }}
-            options={[...languageOptions]}
-            menuAlign="right"
-            minWidthClass="min-w-[106px]"
-          />
-          <Toggle
-            checked={vimOn}
-            onChange={(next) => updatePreferences({ vimEnabled: next })}
-            label="Vim"
-          />
-          <span className="hidden h-4 w-px bg-[var(--border)] sm:block" />
-          <span className="hidden items-center gap-1.5 whitespace-nowrap text-[11.5px] text-[var(--text-muted)] sm:flex">
-            <span className={`h-1.5 w-1.5 rounded-full transition-colors ${saved ? 'bg-[var(--positive)]' : 'bg-[var(--warning)]'}`} />
-            {saved ? 'Saved' : 'Saving…'}
+      <div className="@container shrink-0 border-b border-[var(--border)] bg-[var(--surface-0)]">
+        <div className="flex h-11 items-center gap-1.5 px-2.5 text-xs @[480px]:gap-2.5 @[480px]:px-3.5">
+          <span className="hidden h-7 items-center gap-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface-1)] px-2.5 font-mono text-[11.5px] text-[var(--text-prose)] @[480px]:inline-flex">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]/80" />
+            {langs[language][1]}
           </span>
-          <Button
-            size="sm"
-            variant="ghost"
-            className="h-8 px-2 text-xs"
-            onClick={() => {
-              if (debounceTimerRef.current !== null) {
-                window.clearTimeout(debounceTimerRef.current);
-                debounceTimerRef.current = null;
-              }
-              pendingDraftRef.current = null;
-              setLocalDraft(null);
-              updateDraft(problemId, language, template);
-              setSaved(true);
-              onReset();
-            }}
-            icon={<RotateCcw size={12} />}
-            aria-label="Reset code to template"
-          >
-            Reset
-          </Button>
+
+          <div className="ml-auto flex items-center gap-1.5 @[480px]:gap-2.5">
+            <Select
+              ariaLabel="Editor language"
+              value={language}
+              onChange={(v) => {
+                flushDraft(true);
+                const next = v as Language;
+                setLanguage(problemId, next);
+                // Persist choice across problems so switching language sticks
+                updatePreferences({ defaultLanguage: next });
+              }}
+              options={[...languageOptions]}
+              menuAlign="right"
+              minWidthClass="min-w-[96px] @[480px]:min-w-[106px]"
+            />
+            <Toggle
+              checked={vimOn}
+              onChange={(next) => updatePreferences({ vimEnabled: next })}
+              label="Vim"
+            />
+            <span className="hidden h-4 w-px bg-[var(--border)] @[480px]:block" />
+            <span
+              role="status"
+              aria-label={saved ? 'Saved' : 'Saving'}
+              title={saved ? 'Saved' : 'Saving…'}
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full transition-colors ${saved ? 'bg-[var(--positive)]' : 'bg-[var(--warning)]'}`} />
+              <span className="hidden @[480px]:inline">{saved ? 'Saved' : 'Saving…'}</span>
+            </span>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-8 w-8 px-0 text-xs @[480px]:w-auto @[480px]:px-2"
+              onClick={() => {
+                if (debounceTimerRef.current !== null) {
+                  window.clearTimeout(debounceTimerRef.current);
+                  debounceTimerRef.current = null;
+                }
+                pendingDraftRef.current = null;
+                setLocalDraft(null);
+                updateDraft(problemId, language, template);
+                setSaved(true);
+                onReset();
+              }}
+              icon={<RotateCcw size={12} />}
+              aria-label="Reset code to template"
+              title="Reset code to template"
+            >
+              <span className="hidden @[480px]:inline">Reset</span>
+            </Button>
+          </div>
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
+import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 import type { Language, Submission, Verdict } from '../data/types';
 import { templates } from '../data/templates';
 import {
@@ -45,6 +45,63 @@ export interface GoogleUser {
   picture?: string;
 }
 
+export type WorkspaceExecutionStatus = 'idle' | 'running' | 'submitting';
+export type WorkspaceCaseStatus = 'pending' | 'running' | 'passed' | 'failed';
+
+export interface WorkspaceCaseOutcome {
+  index: number;
+  status: WorkspaceCaseStatus;
+  verdict?: Verdict | 'Ran';
+  timeMs?: number;
+}
+
+export interface WorkspaceExecutionState {
+  status: WorkspaceExecutionStatus;
+  currentCase: number;
+  totalCases: number;
+  passedCount: number;
+  outcomes: WorkspaceCaseOutcome[];
+}
+
+const INITIAL_WORKSPACE_EXECUTION: WorkspaceExecutionState = {
+  status: 'idle',
+  currentCase: 0,
+  totalCases: 0,
+  passedCount: 0,
+  outcomes: [],
+};
+
+function createDeduplicatedLocalStorage(): StateStorage {
+  let lastWrittenKey: string | null = null;
+  let lastWrittenValue: string | null = null;
+  return {
+    getItem: (name) => {
+      const value = localStorage.getItem(name);
+      lastWrittenKey = name;
+      lastWrittenValue = value;
+      return value;
+    },
+    setItem: (name, value) => {
+      if (lastWrittenKey === name && lastWrittenValue === value) return;
+      if (localStorage.getItem(name) === value) {
+        lastWrittenKey = name;
+        lastWrittenValue = value;
+        return;
+      }
+      localStorage.setItem(name, value);
+      lastWrittenKey = name;
+      lastWrittenValue = value;
+    },
+    removeItem: (name) => {
+      if (lastWrittenKey === name) {
+        lastWrittenKey = null;
+        lastWrittenValue = null;
+      }
+      localStorage.removeItem(name);
+    },
+  };
+}
+
 interface AppState {
   user: GoogleUser | null;
   submissions: Submission[];
@@ -54,6 +111,7 @@ interface AppState {
   registeredContests: string[];
   activeContest: ContestSession | null;
   preferences: Preferences;
+  workspaceExecution: WorkspaceExecutionState;
   hydrateFromCloud: () => Promise<void>;
   setUser: (user: GoogleUser | null) => void;
   signOut: () => void;
@@ -67,6 +125,13 @@ interface AppState {
   updateTemplate: (language: Language, template: string) => void;
   toggleVim: () => void;
   setVerdictMode: (mode: VerdictMode) => void;
+  startWorkspaceExecution: (mode: 'running' | 'submitting', totalCases?: number) => void;
+  setWorkspaceExecutionCase: (
+    caseIndex: number,
+    patch: Partial<Omit<WorkspaceCaseOutcome, 'index'>>,
+  ) => void;
+  finishWorkspaceExecution: () => void;
+  resetWorkspaceExecution: () => void;
 }
 
 export const draftKey = (problemId: string, language: Language) => `${problemId}:${language}`;
@@ -98,6 +163,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   registeredContests: [],
   activeContest: null,
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
+  workspaceExecution: INITIAL_WORKSPACE_EXECUTION,
   hydrateFromCloud: async () => {
     const current = get();
     // Clean any legacy seeded submissions immediately even if offline
@@ -190,9 +256,55 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     set((state) => ({ preferences: { ...state.preferences, verdictMode: mode } }));
     scheduleStateSync(get);
   },
+  startWorkspaceExecution: (mode, totalCases = 0) => {
+    const outcomes: WorkspaceCaseOutcome[] =
+      mode === 'submitting'
+        ? Array.from({ length: totalCases }, (_, idx) => ({
+            index: idx + 1,
+            status: 'pending',
+          }))
+        : [];
+    set({
+      workspaceExecution: {
+        status: mode,
+        currentCase: totalCases > 0 ? 1 : 0,
+        totalCases,
+        passedCount: 0,
+        outcomes,
+      },
+    });
+  },
+  setWorkspaceExecutionCase: (caseIndex, patch) => {
+    set((state) => {
+      const prev = state.workspaceExecution;
+      const outcomes = prev.outcomes.map((item, idx) =>
+        idx === caseIndex ? { ...item, ...patch } : item,
+      );
+      const passedCount = outcomes.filter((item) => item.status === 'passed').length;
+      return {
+        workspaceExecution: {
+          ...prev,
+          currentCase: caseIndex + 1,
+          passedCount,
+          outcomes,
+        },
+      };
+    });
+  },
+  finishWorkspaceExecution: () => {
+    set((state) => ({
+      workspaceExecution: {
+        ...state.workspaceExecution,
+        status: 'idle',
+      },
+    }));
+  },
+  resetWorkspaceExecution: () => {
+    set({ workspaceExecution: INITIAL_WORKSPACE_EXECUTION });
+  },
 }), {
   name: 'codebase-client-store',
-  storage: createJSONStorage(() => localStorage),
+  storage: createJSONStorage(() => createDeduplicatedLocalStorage()),
   partialize: (state) => ({
     user: state.user,
     submissions: state.submissions,
