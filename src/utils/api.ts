@@ -120,16 +120,32 @@ export async function fetchProblems(params: {
   outputType?: string;
   page?: number;
   limit?: number;
-}): Promise<{ items: RemoteProblemSummary[]; total: number; page: number; limit: number } | null> {
+  includeTotal?: true;
+}): Promise<{ items: RemoteProblemSummary[]; total: number; page: number; limit: number } | null>;
+export async function fetchProblems(params: {
+  q?: string;
+  outputType?: string;
+  page?: number;
+  limit?: number;
+  includeTotal: false;
+}): Promise<{ items: RemoteProblemSummary[]; total: number | null; page: number; limit: number } | null>;
+export async function fetchProblems(params: {
+  q?: string;
+  outputType?: string;
+  page?: number;
+  limit?: number;
+  includeTotal?: boolean;
+}): Promise<{ items: RemoteProblemSummary[]; total: number | null; page: number; limit: number } | null> {
   try {
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
     if (params.outputType && params.outputType !== 'All') sp.set('outputType', params.outputType);
     sp.set('page', String(params.page ?? 1));
     sp.set('limit', String(params.limit ?? 50));
+    if (params.includeTotal === false) sp.set('includeTotal', '0');
     const res = await fetch(`/api/problems?${sp.toString()}`);
     if (!res.ok) return null;
-    return (await res.json()) as { items: RemoteProblemSummary[]; total: number; page: number; limit: number };
+    return (await res.json()) as { items: RemoteProblemSummary[]; total: number | null; page: number; limit: number };
   } catch {
     return null;
   }

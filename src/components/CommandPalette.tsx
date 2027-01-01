@@ -33,7 +33,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
     if (!open || query.trim().startsWith('>')) return;
     let active = true;
     const t = window.setTimeout(() => {
-      void fetchProblems({ q: query.trim(), limit: 7, page: 1 }).then((data) => {
+      void fetchProblems({ q: query.trim(), limit: 7, page: 1, includeTotal: false }).then((data) => {
         if (!active || !data) return;
         setRemoteProblems(data.items);
       });

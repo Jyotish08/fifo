@@ -353,6 +353,8 @@ export default {
         const q = (url.searchParams.get('q') ?? '').trim();
         const style = (url.searchParams.get('style') ?? '').trim();
         const outputType = (url.searchParams.get('outputType') ?? '').trim();
+        const includeTotalParam = (url.searchParams.get('includeTotal') ?? '').trim().toLowerCase();
+        const includeTotal = includeTotalParam !== '0' && includeTotalParam !== 'false';
         const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
         const limit = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50));
         const offset = (page - 1) * limit;
@@ -360,8 +362,16 @@ export default {
         const clauses: string[] = [];
         const params: unknown[] = [];
         if (q) {
-          clauses.push(`(id LIKE ?${params.length + 1} OR title LIKE ?${params.length + 1} OR tags_json LIKE ?${params.length + 1})`);
-          params.push(`%${q}%`);
+          if (/^FIFO-\d+$/i.test(q)) {
+            const idPrefix = q.toUpperCase();
+            const idPrefixEnd =
+              idPrefix.slice(0, -1) + String.fromCharCode(idPrefix.charCodeAt(idPrefix.length - 1) + 1);
+            clauses.push(`(id >= ?${params.length + 1} AND id < ?${params.length + 2})`);
+            params.push(idPrefix, idPrefixEnd);
+          } else {
+            clauses.push(`(id LIKE ?${params.length + 1} OR title LIKE ?${params.length + 1} OR tags_json LIKE ?${params.length + 1})`);
+            params.push(`%${q}%`);
+          }
         }
         if (style && style !== 'All') {
           clauses.push(`asking_style = ?${params.length + 1}`);
@@ -379,21 +389,34 @@ export default {
         }
         const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
 
-        const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM problems ${where}`)
-          .bind(...params)
-          .first<{ cnt: number }>();
+        type ProblemListRow = Omit<
+          ProblemRow,
+          'statement' | 'input_format' | 'output_format' | 'constraints' | 'samples_json'
+        >;
 
-        const res = await env.DB.prepare(
+        const listStmt = env.DB.prepare(
           `SELECT id, title, tags_json, asking_style, output_type, time_limit_ms, memory_limit_mb, rating, source_batch, sort_order
            FROM problems
            ${where}
            ORDER BY sort_order ASC, id ASC
            LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`,
-        )
-          .bind(...params, limit, offset)
-          .all<Omit<ProblemRow, 'statement' | 'input_format' | 'output_format' | 'constraints' | 'samples_json'>>();
+        ).bind(...params, limit, offset);
 
-        const items = (res.results ?? []).map((row) => ({
+        let rows: ProblemListRow[];
+        let total: number | null;
+        if (includeTotal) {
+          const countStmt = env.DB.prepare(`SELECT COUNT(*) AS cnt FROM problems ${where}`).bind(...params);
+          const [countRes, listRes] = await env.DB.batch([countStmt, listStmt]);
+          const totalRow = (countRes.results as Array<{ cnt: number }> | undefined)?.[0];
+          total = totalRow?.cnt ?? 0;
+          rows = (listRes.results ?? []) as ProblemListRow[];
+        } else {
+          const listRes = await listStmt.all<ProblemListRow>();
+          total = null;
+          rows = listRes.results ?? [];
+        }
+
+        const items = rows.map((row) => ({
           id: row.id,
           title: row.title,
           tags: safeJsonParse<string[]>(row.tags_json, []),
@@ -405,7 +428,7 @@ export default {
           sourceBatch: row.source_batch,
         }));
 
-        return json({ items, total: totalRow?.cnt ?? 0, page, limit });
+        return json({ items, total, page, limit });
       }
 
       if (pathname.startsWith('/api/problems/') && request.method === 'GET') {
@@ -485,48 +508,55 @@ export default {
         const userSub = getUserSub(request);
         if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
 
-        const stateRow = await env.DB.prepare(
+        const stateStmt = env.DB.prepare(
           `SELECT drafts_json, languages_json, custom_templates_json,
                   registered_contests_json, active_contest_json, preferences_json, updated_at
            FROM user_state WHERE user_sub = ?1`,
-        )
-          .bind(userSub)
-          .first<{
-            drafts_json: string;
-            languages_json: string;
-            custom_templates_json: string;
-            registered_contests_json: string;
-            active_contest_json: string | null;
-            preferences_json: string;
-            updated_at: number;
-          }>();
+        ).bind(userSub);
 
-        const subsRes = await env.DB.prepare(
+        const subsStmt = env.DB.prepare(
           `SELECT id, problem_id, user_handle, language, verdict, time_ms, memory_mb,
                   code, created_at, test_count, failed_test, compiler, mine
            FROM submissions
            WHERE user_sub = ?1
            ORDER BY created_at DESC
            LIMIT 200`,
-        )
-          .bind(userSub)
-          .all<{
-            id: string;
-            problem_id: string;
-            user_handle: string;
-            language: string;
-            verdict: string;
-            time_ms: number;
-            memory_mb: number;
-            code: string;
-            created_at: number;
-            test_count: number;
-            failed_test: number | null;
-            compiler: string;
-            mine: number;
-          }>();
+        ).bind(userSub);
 
-        const submissions = (subsRes.results ?? []).map((row) => ({
+        const [stateRes, subsRes] = await env.DB.batch([stateStmt, subsStmt]);
+
+        const stateRow =
+          (
+            stateRes.results as
+              | Array<{
+                  drafts_json: string;
+                  languages_json: string;
+                  custom_templates_json: string;
+                  registered_contests_json: string;
+                  active_contest_json: string | null;
+                  preferences_json: string;
+                  updated_at: number;
+                }>
+              | undefined
+          )?.[0] ?? null;
+
+        const subRows = (subsRes.results ?? []) as Array<{
+          id: string;
+          problem_id: string;
+          user_handle: string;
+          language: string;
+          verdict: string;
+          time_ms: number;
+          memory_mb: number;
+          code: string;
+          created_at: number;
+          test_count: number;
+          failed_test: number | null;
+          compiler: string;
+          mine: number;
+        }>;
+
+        const submissions = subRows.map((row) => ({
           id: row.id,
           problemId: row.problem_id,
           user: row.user_handle,
