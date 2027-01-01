@@ -92,3 +92,54 @@ export async function pushRemoteSubmission(
     // Offline or local dev without Worker
   }
 }
+
+export interface RemoteProblemSummary {
+  id: string;
+  title: string;
+  tags: string[];
+  askingStyle: string;
+  outputType: string;
+  timeLimitMs: number;
+  memoryLimitMb: number;
+  rating: number;
+  sourceBatch: string;
+}
+
+export interface RemoteProblemDetail extends RemoteProblemSummary {
+  statement: string;
+  inputFormat: string;
+  outputFormat: string;
+  constraints: string;
+  samples: Array<{ input: string; output: string; note?: string }>;
+}
+
+export async function fetchProblems(params: {
+  q?: string;
+  outputType?: string;
+  page?: number;
+  limit?: number;
+}): Promise<{ items: RemoteProblemSummary[]; total: number; page: number; limit: number } | null> {
+  try {
+    const sp = new URLSearchParams();
+    if (params.q) sp.set('q', params.q);
+    if (params.outputType && params.outputType !== 'All') sp.set('outputType', params.outputType);
+    sp.set('page', String(params.page ?? 1));
+    sp.set('limit', String(params.limit ?? 50));
+    const res = await fetch(`/api/problems?${sp.toString()}`);
+    if (!res.ok) return null;
+    return (await res.json()) as { items: RemoteProblemSummary[]; total: number; page: number; limit: number };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchProblemDetail(id: string): Promise<RemoteProblemDetail | null> {
+  try {
+    const res = await fetch(`/api/problems/${encodeURIComponent(id)}`);
+    if (!res.ok) return null;
+    return (await res.json()) as RemoteProblemDetail;
+  } catch {
+    return null;
+  }
+}
+

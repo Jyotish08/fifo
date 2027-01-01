@@ -6,10 +6,11 @@ import { Check, ChevronDown, ChevronRight, Clipboard, MessageSquare, Sparkles, T
 import { problems } from '../data/seed';
 import EditorPane from '../components/workspace/EditorPane';
 import SplitHandle from '../components/workspace/SplitHandle';
-import type { DiscussThread, Language, Verdict } from '../data/types';
+import type { DiscussThread, Language, Problem, Verdict } from '../data/types';
 import { getDraft, useAppStore } from '../store/useAppStore';
 import { Button, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue } from '../components/AppShell';
+import { fetchProblemDetail } from '../utils/api';
 
 type WorkspaceTab = 'Statement' | 'Editorial' | 'Submissions' | 'Discuss / Hacks';
 type RunResult = { verdict: 'Accepted' | 'Wrong Answer'; timeMs: number; memoryMb: number; input: string; expected: string; actual: string };
@@ -25,7 +26,7 @@ function MathText({ text }: { text: string }) {
   const parts = text.split(/\$([^$]+)\$/g);
   return <>{parts.map((part, index) => index % 2 === 1
     ? <span key={index} className="text-zinc-200" dangerouslySetInnerHTML={{ __html: katex.renderToString(part, { throwOnError: false, output: 'html' }) }} />
-    : <span key={index}>{part}</span>)}</>;
+    : <span key={index} className="whitespace-pre-line">{part}</span>)}</>;
 }
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
@@ -49,8 +50,66 @@ function SampleBlock({ title, value, onLoad }: { title: string; value: string; o
 }
 
 export default function WorkspacePage() {
-  const { problemId = '1924D' } = useParams();
-  const problem = problems.find((entry) => entry.id === problemId) ?? problems[0];
+  const { problemId = 'FIFO-0001' } = useParams();
+  const seedMatch = problems.find((entry) => entry.id === problemId);
+  const [remoteProblem, setRemoteProblem] = useState<(Problem & { timeLimitMs?: number; memoryLimitMb?: number; outputType?: string }) | null>(null);
+  const [loadingProblem, setLoadingProblem] = useState(!seedMatch);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingProblem(!seedMatch);
+    void fetchProblemDetail(problemId).then((detail) => {
+      if (!active) return;
+      if (detail) {
+        setRemoteProblem({
+          id: detail.id,
+          title: detail.title,
+          rating: detail.rating || 1500,
+          acRate: 0,
+          solves: detail.sourceBatch || 'FIFO',
+          tags: detail.tags,
+          ioMode: 'Standard',
+          statement: detail.statement,
+          input: detail.inputFormat,
+          output: detail.outputFormat,
+          constraints: detail.constraints,
+          samples: detail.samples.length ? detail.samples : [{ input: '', output: '' }],
+          hints: [
+            { label: 'Hint 1', content: 'Analyze the problem constraints and core invariant before coding.' },
+            { label: 'Hint 2', content: `Checker mode: ${detail.outputType}. Verify edge cases and formatting carefully.` },
+          ],
+          threads: [],
+          timeLimitMs: detail.timeLimitMs,
+          memoryLimitMb: detail.memoryLimitMb,
+          outputType: detail.outputType,
+        });
+      } else {
+        setRemoteProblem(null);
+      }
+      setLoadingProblem(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [problemId, seedMatch]);
+
+  const problem: Problem & { timeLimitMs?: number; memoryLimitMb?: number; outputType?: string } = remoteProblem ?? seedMatch ?? {
+    id: problemId,
+    title: loadingProblem ? 'Loading problem...' : problemId,
+    rating: 1500,
+    acRate: 0,
+    solves: 'FIFO',
+    tags: [],
+    ioMode: 'Standard',
+    statement: loadingProblem ? 'Fetching problem statement from Cloudflare D1...' : 'Problem not found in catalog.',
+    input: '',
+    output: '',
+    constraints: '',
+    samples: [{ input: '', output: '' }],
+    hints: [],
+    threads: [],
+  };
+
   const location = useLocation();
   const navigate = useNavigate();
   const { focusMode } = useOutletContext<OutletContextValue>();
@@ -91,7 +150,7 @@ export default function WorkspacePage() {
     setSelectedCase(0);
     setIsCustom(false);
     setRunResult(null);
-  }, [problem.id, language]);
+  }, [problem.id, language, remoteProblem?.id]);
 
   useEffect(() => {
     const state = location.state as { code?: string; language?: Language } | null;
@@ -248,7 +307,7 @@ export default function WorkspacePage() {
 }
 
 function LeftWorkspacePane({ problem, width, activeTab, setActiveTab, submissions, inlineSubmission, setInlineSubmission, revealedHints, setHintVisible, loadSample, votes, setVotes, setNewThread, extraThreads }: {
-  problem: (typeof problems)[number]; width: number; activeTab: WorkspaceTab; setActiveTab: (tab: WorkspaceTab) => void;
+  problem: Problem & { timeLimitMs?: number; memoryLimitMb?: number; outputType?: string }; width: number; activeTab: WorkspaceTab; setActiveTab: (tab: WorkspaceTab) => void;
   submissions: ReturnType<typeof useAppStore.getState>['submissions']; inlineSubmission: string | null; setInlineSubmission: (id: string | null) => void;
   revealedHints: number[]; setHintVisible: (index: number) => void; loadSample: (index: number) => void;
   votes: Record<string, number>; setVotes: React.Dispatch<React.SetStateAction<Record<string, number>>>; setNewThread: (show: boolean) => void; extraThreads: DiscussThread[];
@@ -269,23 +328,32 @@ function LeftWorkspacePane({ problem, width, activeTab, setActiveTab, submission
   );
 }
 
-function StatementContent({ problem, loadSample }: { problem: (typeof problems)[number]; loadSample: (index: number) => void }) {
+function StatementContent({ problem, loadSample }: { problem: Problem & { timeLimitMs?: number; memoryLimitMb?: number; outputType?: string }; loadSample: (index: number) => void }) {
+  const timeSec = ((problem.timeLimitMs ?? 2000) / 1000).toFixed(1);
+  const memMb = problem.memoryLimitMb ?? 256;
   return (
     <article className="mx-auto max-w-[760px]">
+      <div className="mb-1 font-mono text-[11px] text-zinc-500">{problem.id}</div>
       <h1 className="mb-2 text-[20px] font-semibold tracking-tight text-zinc-100">{problem.title}</h1>
-      <div className="mb-6 flex items-center gap-3 border-b border-[#222226] pb-3 text-[12px] text-zinc-500">
-        <span>Time limit: <span className="text-zinc-300">2.0s</span></span>
+      <div className="mb-6 flex flex-wrap items-center gap-3 border-b border-[#222226] pb-3 text-[12px] text-zinc-500">
+        <span>Time limit: <span className="text-zinc-300">{timeSec}s</span></span>
         <span className="text-zinc-700">|</span>
-        <span>Memory limit: <span className="text-zinc-300">256MB</span></span>
+        <span>Memory limit: <span className="text-zinc-300">{memMb}MB</span></span>
+        {problem.outputType && (
+          <>
+            <span className="text-zinc-700">|</span>
+            <span>Checker: <span className="font-mono text-zinc-300">{problem.outputType}</span></span>
+          </>
+        )}
       </div>
       <div className="markdown">
         <p><MathText text={problem.statement} /></p>
-        <h3>Input</h3><p><MathText text={problem.input} /></p>
-        <h3>Output</h3><p><MathText text={problem.output} /></p>
-        <h3>Constraints</h3><p className="font-mono text-[12px]">{problem.constraints}</p>
+        {problem.input && <><h3>Input</h3><p><MathText text={problem.input} /></p></>}
+        {problem.output && <><h3>Output</h3><p><MathText text={problem.output} /></p></>}
+        {problem.constraints && <><h3>Constraints</h3><p className="whitespace-pre-line font-mono text-[12px]">{problem.constraints}</p></>}
       </div>
       <div className="mt-6 space-y-5">
-        {problem.samples.map((sample, index) => (
+        {problem.samples.filter((s) => s.input || s.output).map((sample, index) => (
           <section key={`${problem.id}-sample-${index}`} className="space-y-2.5">
             <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-200">Sample {index + 1}<span className="h-px flex-1 bg-[#222226]" /></div>
             <SampleBlock title="Input" value={sample.input} onLoad={() => loadSample(index)} />

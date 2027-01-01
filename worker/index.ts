@@ -1,6 +1,10 @@
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  FIFO_SANDBOX_URL?: string;
+  FIFO_SANDBOX_BEARER_TOKEN?: string;
+  FIFO_INTERNAL_TOKEN?: string;
+  VITE_GOOGLE_CLIENT_ID?: string;
 }
 
 interface UserPayload {
@@ -32,6 +36,24 @@ interface SubmissionPayload {
   testCount: number;
   failedTest?: number;
   compiler: string;
+}
+
+interface ProblemRow {
+  id: string;
+  title: string;
+  statement: string;
+  input_format: string;
+  output_format: string;
+  constraints: string;
+  samples_json: string;
+  tags_json: string;
+  asking_style: string;
+  output_type: string;
+  time_limit_ms: number;
+  memory_limit_mb: number;
+  rating: number;
+  source_batch: string;
+  sort_order: number;
 }
 
 const VALID_LANGUAGES = new Set(['C++20', 'Python 3', 'Rust', 'Java 21']);
@@ -86,7 +108,119 @@ export default {
     try {
       if (pathname === '/api/health' && request.method === 'GET') {
         const check = await env.DB.prepare('SELECT 1 AS ok').first<{ ok: number }>();
-        return json({ ok: check?.ok === 1, service: 'fifo', timestamp: Date.now() });
+        const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM problems').first<{ cnt: number }>();
+        return json({
+          ok: check?.ok === 1,
+          service: 'fifo',
+          problemsCount: countRow?.cnt ?? 0,
+          googleAuthConfigured: Boolean(env.VITE_GOOGLE_CLIENT_ID),
+          sandboxConfigured: Boolean(env.FIFO_SANDBOX_URL),
+          timestamp: Date.now(),
+        });
+      }
+
+      if (pathname === '/api/sandbox/health' && request.method === 'GET') {
+        if (!env.FIFO_SANDBOX_URL) {
+          return json({ ok: false, error: 'FIFO_SANDBOX_URL not configured' }, 503);
+        }
+        const headers: Record<string, string> = {};
+        if (env.FIFO_SANDBOX_BEARER_TOKEN) {
+          headers['Authorization'] = `Bearer ${env.FIFO_SANDBOX_BEARER_TOKEN}`;
+        }
+        if (env.FIFO_INTERNAL_TOKEN) {
+          headers['X-FIFO-Internal-Token'] = env.FIFO_INTERNAL_TOKEN;
+        }
+        const res = await fetch(`${env.FIFO_SANDBOX_URL.replace(/\/+$/, '')}/health`, { headers });
+        const text = await res.text();
+        return new Response(text, {
+          status: res.status,
+          headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
+      }
+
+      if (pathname === '/api/problems' && request.method === 'GET') {
+        const q = (url.searchParams.get('q') ?? '').trim();
+        const style = (url.searchParams.get('style') ?? '').trim();
+        const outputType = (url.searchParams.get('outputType') ?? '').trim();
+        const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
+        const limit = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50));
+        const offset = (page - 1) * limit;
+
+        const clauses: string[] = [];
+        const params: unknown[] = [];
+        if (q) {
+          clauses.push(`(id LIKE ?${params.length + 1} OR title LIKE ?${params.length + 1} OR tags_json LIKE ?${params.length + 1})`);
+          params.push(`%${q}%`);
+        }
+        if (style && style !== 'All') {
+          clauses.push(`asking_style = ?${params.length + 1}`);
+          params.push(style);
+        }
+        if (outputType && outputType !== 'All') {
+          clauses.push(`output_type = ?${params.length + 1}`);
+          params.push(outputType);
+        }
+        const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+
+        const totalRow = await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM problems ${where}`)
+          .bind(...params)
+          .first<{ cnt: number }>();
+
+        const res = await env.DB.prepare(
+          `SELECT id, title, tags_json, asking_style, output_type, time_limit_ms, memory_limit_mb, rating, source_batch, sort_order
+           FROM problems
+           ${where}
+           ORDER BY sort_order ASC, id ASC
+           LIMIT ?${params.length + 1} OFFSET ?${params.length + 2}`,
+        )
+          .bind(...params, limit, offset)
+          .all<Omit<ProblemRow, 'statement' | 'input_format' | 'output_format' | 'constraints' | 'samples_json'>>();
+
+        const items = (res.results ?? []).map((row) => ({
+          id: row.id,
+          title: row.title,
+          tags: safeJsonParse<string[]>(row.tags_json, []),
+          askingStyle: row.asking_style,
+          outputType: row.output_type,
+          timeLimitMs: row.time_limit_ms,
+          memoryLimitMb: row.memory_limit_mb,
+          rating: row.rating,
+          sourceBatch: row.source_batch,
+        }));
+
+        return json({ items, total: totalRow?.cnt ?? 0, page, limit });
+      }
+
+      if (pathname.startsWith('/api/problems/') && request.method === 'GET') {
+        const problemId = decodeURIComponent(pathname.slice('/api/problems/'.length)).trim();
+        if (!problemId || problemId.length > 80) {
+          return json({ error: 'Invalid problem ID' }, 400);
+        }
+        const row = await env.DB.prepare(
+          `SELECT id, title, statement, input_format, output_format, constraints,
+                  samples_json, tags_json, asking_style, output_type, time_limit_ms,
+                  memory_limit_mb, rating, source_batch, sort_order
+           FROM problems WHERE id = ?1`,
+        )
+          .bind(problemId)
+          .first<ProblemRow>();
+        if (!row) return json({ error: 'Problem not found' }, 404);
+        return json({
+          id: row.id,
+          title: row.title,
+          statement: row.statement,
+          inputFormat: row.input_format,
+          outputFormat: row.output_format,
+          constraints: row.constraints,
+          samples: safeJsonParse<Array<{ input: string; output: string; note?: string }>>(row.samples_json, []),
+          tags: safeJsonParse<string[]>(row.tags_json, []),
+          askingStyle: row.asking_style,
+          outputType: row.output_type,
+          timeLimitMs: row.time_limit_ms,
+          memoryLimitMb: row.memory_limit_mb,
+          rating: row.rating,
+          sourceBatch: row.source_batch,
+        });
       }
 
       if (pathname === '/api/users/sync' && request.method === 'POST') {
