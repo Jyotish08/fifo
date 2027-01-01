@@ -6,6 +6,7 @@ import { useAppStore, type VerdictMode } from '../store/useAppStore';
 import { Avatar, Button, Logo, RatingText } from './primitives';
 import { CommandPalette } from './CommandPalette';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { fetchProblemDetail } from '../utils/api';
 
 export interface OutletContextValue {
   focusMode: boolean;
@@ -78,8 +79,31 @@ function StandardHeader({ onOpen }: { onOpen: () => void }) {
 
 function WorkspaceHeader({ onOpen, focusMode, setFocusMode }: { onOpen: () => void; focusMode: boolean; setFocusMode: (enabled: boolean) => void }) {
   const location = useLocation();
-  const id = decodeURIComponent(location.pathname.split('/').filter(Boolean).at(-1) ?? '1924D');
-  const problem = problems.find((entry) => entry.id === id) ?? problems.find((entry) => entry.id === '1924D')!;
+  const id = decodeURIComponent(location.pathname.split('/').filter(Boolean).at(-1) ?? 'FIFO-0001');
+  const seedMatch = problems.find((entry) => entry.id === id);
+  const [remoteMeta, setRemoteMeta] = useState<{ id: string; title: string; outputType?: string; rating?: number } | null>(null);
+
+  useEffect(() => {
+    if (seedMatch) {
+      setRemoteMeta(null);
+      return;
+    }
+    let active = true;
+    void fetchProblemDetail(id).then((detail) => {
+      if (!active) return;
+      if (detail) {
+        setRemoteMeta({ id: detail.id, title: detail.title, outputType: detail.outputType, rating: detail.rating });
+      } else {
+        setRemoteMeta(null);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [id, seedMatch]);
+
+  const problemTitle = seedMatch?.title ?? remoteMeta?.title ?? id;
+  const problemRating = seedMatch?.rating ?? remoteMeta?.rating ?? 0;
   const [remaining, setRemaining] = useState(18 * 60 + 42);
   const [timerOpen, setTimerOpen] = useState(false);
   const [timerPaused, setTimerPaused] = useState(false);
@@ -104,8 +128,12 @@ function WorkspaceHeader({ onOpen, focusMode, setFocusMode }: { onOpen: () => vo
       {!focusMode && <div className="workspace-breadcrumb flex min-w-0 items-center gap-2 overflow-hidden text-[12px]">
         <Link to="/problems" className="shrink-0 text-zinc-500 transition hover:text-zinc-200">Problems</Link>
         <span className="text-zinc-700">/</span>
-        <span className="truncate font-medium text-zinc-200">{problem.id}. {problem.title}</span>
-        <span className="hidden shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 text-[11px] font-medium sm:inline"><RatingText rating={problem.rating} /></span>
+        <span className="truncate font-medium text-zinc-200">{id}. {problemTitle}</span>
+        {problemRating > 0 ? (
+          <span className="hidden shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 text-[11px] font-medium sm:inline"><RatingText rating={problemRating} /></span>
+        ) : remoteMeta?.outputType ? (
+          <span className="hidden shrink-0 rounded bg-[#18181b] px-1.5 py-0.5 font-mono text-[11px] text-zinc-400 sm:inline">{remoteMeta.outputType}</span>
+        ) : null}
       </div>}
       <div className="ml-auto flex shrink-0 items-center gap-2.5">
         <div className="relative">
