@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import {
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clipboard,
+  Loader2,
   MessageSquare,
   Plus,
   Sparkles,
@@ -18,7 +19,12 @@ import { detectMultiTest, getStarterTemplate } from '../data/templates';
 import EditorPane from '../components/workspace/EditorPane';
 import SplitHandle from '../components/workspace/SplitHandle';
 import type { DiscussThread, Language, Problem, Verdict } from '../data/types';
-import { draftKey, useAppStore } from '../store/useAppStore';
+import {
+  draftKey,
+  useAppStore,
+  type WorkspaceCaseOutcome,
+  type WorkspaceExecutionState,
+} from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
 import { executeCode } from '../utils/api';
@@ -36,6 +42,9 @@ type RunResult = {
   stderr?: string;
   exitCode?: number;
   caseLabel?: string;
+  passedCount?: number;
+  totalCases?: number;
+  outcomes?: WorkspaceCaseOutcome[];
 };
 type CustomCase = { id: string; label: string; input: string };
 type ExtendedProblem = WorkspaceProblem;
@@ -133,6 +142,12 @@ export default function WorkspacePage() {
   const updateDraft = useAppStore((state) => state.updateDraft);
   const setLanguage = useAppStore((state) => state.setLanguage);
   const addSubmission = useAppStore((state) => state.addSubmission);
+  const workspaceExecution = useAppStore((state) => state.workspaceExecution);
+  const startWorkspaceExecution = useAppStore((state) => state.startWorkspaceExecution);
+  const setWorkspaceExecutionCase = useAppStore((state) => state.setWorkspaceExecutionCase);
+  const finishWorkspaceExecution = useAppStore((state) => state.finishWorkspaceExecution);
+  const resetWorkspaceExecution = useAppStore((state) => state.resetWorkspaceExecution);
+  const executionIdRef = useRef(0);
   // Always honor the user's sticky global language preference across problems
   const language = preferences.defaultLanguage;
   const contestId = layoutContestId ?? undefined;
@@ -151,8 +166,6 @@ export default function WorkspacePage() {
   const [customCases, setCustomCases] = useState<CustomCase[]>([]);
   const [sampleOverrides, setSampleOverrides] = useState<Record<number, string>>({});
   const [runResult, setRunResult] = useState<RunResult | null>(null);
-  const [running, setRunning] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
   const [toast, setToast] = useState('');
   const [revealedHints, setRevealedHints] = useState<number[]>([]);
   const [inlineSubmission, setInlineSubmission] = useState<string | null>(null);
@@ -168,11 +181,20 @@ export default function WorkspacePage() {
   const localSubmissions = submissions.filter((submission) => submission.problemId === problem.id && submission.mine);
 
   useEffect(() => {
+    executionIdRef.current += 1;
+    resetWorkspaceExecution();
     setSampleOverrides({});
     setCustomCases([]);
     setSelectedCaseKey(validSamples.length > 0 ? 'sample-0' : 'custom-empty');
     setRunResult(null);
-  }, [problem.id, remoteProblem?.id]);
+  }, [problem.id, remoteProblem?.id, resetWorkspaceExecution]);
+
+  useEffect(() => {
+    return () => {
+      executionIdRef.current += 1;
+      useAppStore.getState().resetWorkspaceExecution();
+    };
+  }, []);
 
   useEffect(() => {
     const state = location.state as { code?: string; language?: Language } | null;
@@ -225,9 +247,10 @@ export default function WorkspacePage() {
   };
 
   async function runCode() {
-    if (running || submitting) return;
+    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
+    const runId = ++executionIdRef.current;
     const source = getCurrentCode();
-    setRunning(true);
+    startWorkspaceExecution('running', 1);
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -239,37 +262,44 @@ export default function WorkspacePage() {
       ? activeCustomCase?.label ?? 'Custom'
       : `Sample ${activeSampleIdx + 1}${inputModified ? ' (edited)' : ''}`;
 
-    const res = await executeCode({
-      language,
-      source,
-      stdin: activeInput,
-      expected,
-      checkerType: problem.outputType ?? 'exact',
-    });
+    try {
+      const res = await executeCode({
+        language,
+        source,
+        stdin: activeInput,
+        expected,
+        checkerType: problem.outputType ?? 'exact',
+      });
+      if (executionIdRef.current !== runId) return;
 
-    setRunResult({
-      verdict: res.verdict,
-      reason: res.reason,
-      timeMs: res.wallMs,
-      cpuMs: res.cpuMs,
-      input: activeInput,
-      expected,
-      actual: res.stdout,
-      stderr: res.stderr,
-      exitCode: res.exitCode,
-      caseLabel,
-    });
-    setRunning(false);
+      setRunResult({
+        verdict: res.verdict,
+        reason: res.reason,
+        timeMs: res.wallMs,
+        cpuMs: res.cpuMs,
+        input: activeInput,
+        expected,
+        actual: res.stdout,
+        stderr: res.stderr,
+        exitCode: res.exitCode,
+        caseLabel,
+      });
+    } finally {
+      if (executionIdRef.current === runId) {
+        finishWorkspaceExecution();
+      }
+    }
   }
 
   async function submitCode() {
-    if (submitting || running) return;
+    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
     if (validSamples.length === 0) {
       notify('No test cases available to judge this problem yet.');
       return;
     }
+    const runId = ++executionIdRef.current;
     const source = getCurrentCode();
-    setSubmitting(true);
+    startWorkspaceExecution('submitting', validSamples.length);
     setDrawerOpen(true);
     setRunnerTab('Test Result');
     setRunResult(null);
@@ -279,66 +309,102 @@ export default function WorkspacePage() {
     let maxWallMs = 0;
     let lastResult: RunResult | null = null;
     let passedCount = 0;
+    const caseOutcomes: WorkspaceCaseOutcome[] = validSamples.map((_, idx) => ({
+      index: idx + 1,
+      status: 'pending',
+    }));
 
-    for (let i = 0; i < validSamples.length; i++) {
-      const sample = validSamples[i];
-      const res = await executeCode({
-        language,
-        source,
-        stdin: sample.input,
-        expected: sample.output,
-        checkerType: problem.outputType ?? 'exact',
-      });
-      maxWallMs = Math.max(maxWallMs, res.wallMs);
-      lastResult = {
-        verdict: res.verdict,
-        reason: res.reason,
-        timeMs: res.wallMs,
-        cpuMs: res.cpuMs,
-        input: sample.input,
-        expected: sample.output,
-        actual: res.stdout,
-        stderr: res.stderr,
-        exitCode: res.exitCode,
-        caseLabel: `Sample ${i + 1} / ${validSamples.length}`,
-      };
-      if (res.verdict === 'Accepted') {
-        passedCount += 1;
-      } else {
-        finalVerdict = res.verdict === 'Ran' ? 'Wrong Answer' : res.verdict;
-        failedTest = i + 1;
-        break;
+    try {
+      for (let i = 0; i < validSamples.length; i++) {
+        if (executionIdRef.current !== runId) return;
+        const sample = validSamples[i];
+        caseOutcomes[i] = { index: i + 1, status: 'running' };
+        setWorkspaceExecutionCase(i, { status: 'running' });
+
+        const res = await executeCode({
+          language,
+          source,
+          stdin: sample.input,
+          expected: sample.output,
+          checkerType: problem.outputType ?? 'exact',
+        });
+        if (executionIdRef.current !== runId) return;
+
+        maxWallMs = Math.max(maxWallMs, res.wallMs);
+        const passed = res.verdict === 'Accepted';
+        caseOutcomes[i] = {
+          index: i + 1,
+          status: passed ? 'passed' : 'failed',
+          verdict: res.verdict,
+          timeMs: res.wallMs,
+        };
+        setWorkspaceExecutionCase(i, {
+          status: passed ? 'passed' : 'failed',
+          verdict: res.verdict,
+          timeMs: res.wallMs,
+        });
+
+        lastResult = {
+          verdict: res.verdict,
+          reason: res.reason,
+          timeMs: res.wallMs,
+          cpuMs: res.cpuMs,
+          input: sample.input,
+          expected: sample.output,
+          actual: res.stdout,
+          stderr: res.stderr,
+          exitCode: res.exitCode,
+          caseLabel: `Sample ${i + 1} / ${validSamples.length}`,
+        };
+        if (passed) {
+          passedCount += 1;
+        } else {
+          finalVerdict = res.verdict === 'Ran' ? 'Wrong Answer' : res.verdict;
+          failedTest = i + 1;
+          break;
+        }
       }
-    }
 
-    const submission = addSubmission({
-      problemId: problem.id,
-      user: user?.name || 'Guest',
-      language,
-      verdict: finalVerdict,
-      timeMs: maxWallMs,
-      memoryMb: 0,
-      code: source,
-      testCount: validSamples.length,
-      ...(failedTest ? { failedTest } : {}),
-      compiler: compilerFor[language],
-    });
+      if (executionIdRef.current !== runId) return;
 
-    setSubmitting(false);
-    if (lastResult && (!strictMode || finalVerdict === 'Accepted')) {
-      setRunResult(lastResult);
-    } else if (lastResult) {
-      setRunResult({
-        ...lastResult,
+      const submission = addSubmission({
+        problemId: problem.id,
+        user: user?.name || 'Guest',
+        language,
         verdict: finalVerdict,
-        caseLabel: `Sample ${failedTest ?? 1} / ${validSamples.length}`,
+        timeMs: maxWallMs,
+        memoryMb: 0,
+        code: source,
+        testCount: validSamples.length,
+        ...(failedTest ? { failedTest } : {}),
+        compiler: compilerFor[language],
       });
-    }
 
-    if (finalVerdict === 'Accepted') {
-      notify(`Accepted (${passedCount}/${validSamples.length} samples) · #${submission.id}`);
-    } else {
-      notify(`${finalVerdict}${failedTest ? ` on sample ${failedTest}` : ''} · #${submission.id}`);
+      const summaryFields = {
+        passedCount,
+        totalCases: validSamples.length,
+        outcomes: caseOutcomes,
+      };
+      if (lastResult && (!strictMode || finalVerdict === 'Accepted')) {
+        setRunResult({ ...lastResult, ...summaryFields });
+      } else if (lastResult) {
+        setRunResult({
+          ...lastResult,
+          ...summaryFields,
+          verdict: finalVerdict,
+          caseLabel: `Sample ${failedTest ?? 1} / ${validSamples.length}`,
+        });
+      }
+
+      if (finalVerdict === 'Accepted') {
+        notify(`Accepted (${passedCount}/${validSamples.length} samples) · #${submission.id}`);
+      } else {
+        notify(`${finalVerdict}${failedTest ? ` on sample ${failedTest}` : ''} · #${submission.id}`);
+      }
+    } finally {
+      if (executionIdRef.current === runId) {
+        finishWorkspaceExecution();
+      }
     }
   }
 
@@ -434,8 +500,7 @@ export default function WorkspacePage() {
               setInputValue={setActiveInput}
               isCustom={activeIsCustom}
               result={runResult}
-              running={running || submitting}
-              runningLabel={submitting ? 'Judging sample tests on Piston…' : 'Running on Piston…'}
+              execution={workspaceExecution}
             />
           ) : (
             <button
@@ -921,8 +986,7 @@ function RunnerDrawer({
   setInputValue,
   isCustom,
   result,
-  running,
-  runningLabel,
+  execution,
 }: {
   height: number;
   samples: Problem['samples'];
@@ -938,9 +1002,10 @@ function RunnerDrawer({
   setInputValue: (value: string) => void;
   isCustom: boolean;
   result: RunResult | null;
-  running: boolean;
-  runningLabel: string;
+  execution: WorkspaceExecutionState;
 }) {
+  const isBusy = execution.status !== 'idle';
+  const isSubmitting = execution.status === 'submitting';
   return (
     <section
       style={{ height }}
@@ -1062,11 +1127,53 @@ function RunnerDrawer({
         </div>
       ) : (
         <div className="thin-scrollbar min-h-0 flex-1 overflow-auto p-3.5">
-          {running ? (
-            <div className="flex h-full items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)]">
-              <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
-              {runningLabel}
-            </div>
+          {isBusy ? (
+            isSubmitting && execution.totalCases > 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 text-xs text-[var(--text-secondary)]">
+                <div className="flex items-center gap-2.5">
+                  <Loader2 size={14} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+                  <span className="font-medium text-[var(--text)]">
+                    Judging sample {Math.max(1, execution.currentCase)} of {execution.totalCases}
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                    ({execution.passedCount}/{execution.totalCases} passed)
+                  </span>
+                </div>
+                {execution.outcomes.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {execution.outcomes.map((item) => (
+                      <span
+                        key={item.index}
+                        className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                          item.status === 'passed'
+                            ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--positive)]'
+                            : item.status === 'failed'
+                              ? 'border-red-500/25 bg-red-500/10 text-[var(--negative)]'
+                              : item.status === 'running'
+                                ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] text-[var(--text)]'
+                                : 'border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-muted)]'
+                        }`}
+                      >
+                        {item.status === 'passed' && <Check size={10} strokeWidth={2.5} aria-hidden="true" />}
+                        {item.status === 'failed' && <X size={10} strokeWidth={2.5} aria-hidden="true" />}
+                        {item.status === 'running' && (
+                          <Loader2 size={10} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+                        )}
+                        {item.status === 'pending' && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]/50" aria-hidden="true" />
+                        )}
+                        Sample {item.index}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex h-full items-center justify-center gap-2.5 text-xs text-[var(--text-secondary)]">
+                <span className="h-4 w-4 animate-spin rounded-full border-2 border-[var(--border-strong)] border-t-[var(--accent)]" />
+                Running on Piston…
+              </div>
+            )
           ) : !result ? (
             <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
               <span className="text-xs font-medium text-[var(--text-secondary)]">No run output yet</span>
@@ -1076,6 +1183,11 @@ function RunnerDrawer({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-3">
                 <VerdictBadge verdict={result.verdict} />
+                {typeof result.totalCases === 'number' && result.totalCases > 0 && (
+                  <span className="rounded-[5px] border border-[var(--border)] bg-[var(--surface-2)] px-2 py-[2px] font-mono text-[11px] tabular-nums text-[var(--text-prose)]">
+                    {result.passedCount ?? 0}/{result.totalCases} samples passed
+                  </span>
+                )}
                 <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
                   {result.timeMs} ms wall{typeof result.cpuMs === 'number' ? ` · ${result.cpuMs} ms cpu` : ''}
                 </span>
@@ -1084,6 +1196,30 @@ function RunnerDrawer({
                 )}
                 <span className="ml-auto text-[11px] text-[var(--text-muted)]">{result.caseLabel}</span>
               </div>
+
+              {result.outcomes && result.outcomes.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {result.outcomes.map((item) => (
+                    <span
+                      key={item.index}
+                      className={`inline-flex items-center gap-1 rounded-[5px] border px-2 py-0.5 font-mono text-[10.5px] tabular-nums ${
+                        item.status === 'passed'
+                          ? 'border-emerald-500/25 bg-emerald-500/10 text-[var(--positive)]'
+                          : item.status === 'failed'
+                            ? 'border-red-500/25 bg-red-500/10 text-[var(--negative)]'
+                            : 'border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {item.status === 'passed' && <Check size={10} strokeWidth={2.5} aria-hidden="true" />}
+                      {item.status === 'failed' && <X size={10} strokeWidth={2.5} aria-hidden="true" />}
+                      {item.status === 'pending' && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--text-muted)]/40" aria-hidden="true" />
+                      )}
+                      Sample {item.index}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {result.stderr && (
                 <div className="rounded-lg border border-red-500/25 bg-red-500/[0.05] p-2.5 text-[11.5px]">
