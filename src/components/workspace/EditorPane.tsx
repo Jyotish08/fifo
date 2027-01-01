@@ -1,10 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import CodeMirror, { type ViewUpdate } from '@uiw/react-codemirror';
-import { cpp } from '@codemirror/lang-cpp';
-import { java } from '@codemirror/lang-java';
-import { python } from '@codemirror/lang-python';
-import { rust } from '@codemirror/lang-rust';
-import { getCM, vim } from '@replit/codemirror-vim';
+import type { Extension } from '@codemirror/state';
 import { RotateCcw } from 'lucide-react';
 import { getStarterTemplate, languageOptions } from '../../data/templates';
 import type { Language } from '../../data/types';
@@ -14,12 +10,41 @@ import { editorTheme } from './editorTheme';
 
 const DRAFT_DEBOUNCE_MS = 350;
 
-const langs = {
-  'C++20': [cpp, 'solution.cpp'],
-  'Python 3': [python, 'solution.py'],
-  Rust: [rust, 'solution.rs'],
-  'Java 21': [java, 'Main.java'],
-} as const;
+const langFilenames: Record<Language, string> = {
+  'C++20': 'solution.cpp',
+  'Python 3': 'solution.py',
+  Rust: 'solution.rs',
+  'Java 21': 'Main.java',
+};
+
+const langLoaders: Record<Language, () => Promise<Extension>> = {
+  'C++20': () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
+  'Python 3': () => import('@codemirror/lang-python').then((m) => m.python()),
+  Rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
+  'Java 21': () => import('@codemirror/lang-java').then((m) => m.java()),
+};
+
+const langCache = new Map<Language, Extension>();
+
+type VimModule = typeof import('@replit/codemirror-vim');
+let cachedVimModule: VimModule | null = null;
+let vimModulePromise: Promise<VimModule> | null = null;
+
+function loadVimModule(): Promise<VimModule> {
+  if (cachedVimModule) return Promise.resolve(cachedVimModule);
+  if (!vimModulePromise) {
+    vimModulePromise = import('@replit/codemirror-vim')
+      .then((mod) => {
+        cachedVimModule = mod;
+        return mod;
+      })
+      .catch((err) => {
+        vimModulePromise = null;
+        throw err;
+      });
+  }
+  return vimModulePromise;
+}
 
 type PendingDraft = {
   problemId: string;
@@ -52,6 +77,11 @@ const EditorPane = memo(function EditorPane({
   const [saved, setSaved] = useState(true);
   const [cursor, setCursor] = useState('Ln 1, Col 1');
   const [mode, setMode] = useState('NORMAL');
+  const [langExt, setLangExt] = useState<{ language: Language; ext: Extension } | null>(() => {
+    const cached = langCache.get(language);
+    return cached ? { language, ext: cached } : null;
+  });
+  const [vimMod, setVimMod] = useState<VimModule | null>(() => (vimOn ? cachedVimModule : null));
 
   const debounceTimerRef = useRef<number | null>(null);
   const pendingDraftRef = useRef<PendingDraft | null>(null);
@@ -59,12 +89,82 @@ const EditorPane = memo(function EditorPane({
   const lastModeRef = useRef('NORMAL');
   const vimOnRef = useRef(vimOn);
   vimOnRef.current = vimOn;
+  const vimModRef = useRef<VimModule | null>(vimMod);
+  vimModRef.current = vimMod;
+  const langRequestIdRef = useRef(0);
+  const vimRequestIdRef = useRef(0);
 
   const code = localDraft && localDraft.key === currentKey ? localDraft.value : storeCode;
 
+  useEffect(() => {
+    const requestId = ++langRequestIdRef.current;
+    const cached = langCache.get(language);
+    if (cached) {
+      setLangExt((prev) => (prev?.language === language && prev.ext === cached ? prev : { language, ext: cached }));
+      return;
+    }
+
+    let cancelled = false;
+    langLoaders[language]()
+      .then((ext) => {
+        langCache.set(language, ext);
+        if (!cancelled && langRequestIdRef.current === requestId) {
+          setLangExt({ language, ext });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && langRequestIdRef.current === requestId) {
+          console.error(`Failed to load ${language} syntax grammar:`, err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [language]);
+
+  useEffect(() => {
+    const requestId = ++vimRequestIdRef.current;
+    if (!vimOn) {
+      setVimMod(null);
+      lastModeRef.current = 'NORMAL';
+      setMode('NORMAL');
+      return;
+    }
+
+    if (cachedVimModule) {
+      setVimMod(cachedVimModule);
+      return;
+    }
+
+    let cancelled = false;
+    loadVimModule()
+      .then((mod) => {
+        if (!cancelled && vimRequestIdRef.current === requestId) {
+          setVimMod(mod);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && vimRequestIdRef.current === requestId) {
+          console.error('Failed to load Vim mode extension:', err);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [vimOn]);
+
+  const activeLangExt = langExt?.language === language ? langExt.ext : null;
+  const vimExtension = useMemo(() => (vimOn && vimMod ? vimMod.vim() : null), [vimOn, vimMod]);
+
   const extensions = useMemo(
-    () => [...(vimOn ? [vim()] : []), langs[language][0](), editorTheme],
-    [language, vimOn],
+    () => [
+      ...(vimExtension ? [vimExtension] : []),
+      ...(activeLangExt ? [activeLangExt] : []),
+      editorTheme,
+    ],
+    [vimExtension, activeLangExt],
   );
 
   const flushDraft = useCallback((updateUi = true) => {
@@ -119,8 +219,8 @@ const EditorPane = memo(function EditorPane({
         setCursor(nextCursor);
       }
     }
-    if (vimOnRef.current) {
-      const state = getCM(u.view)?.state.vim;
+    if (vimOnRef.current && vimModRef.current) {
+      const state = vimModRef.current.getCM(u.view)?.state.vim;
       const nextMode = state?.insertMode ? 'INSERT' : state?.visualMode ? 'VISUAL' : 'NORMAL';
       if (nextMode !== lastModeRef.current) {
         lastModeRef.current = nextMode;
@@ -150,7 +250,7 @@ const EditorPane = memo(function EditorPane({
         <div className="flex h-11 items-center gap-1.5 px-2.5 text-xs @[480px]:gap-2.5 @[480px]:px-3.5">
           <span className="hidden h-7 items-center gap-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface-1)] px-2.5 font-mono text-[11.5px] text-[var(--text-prose)] @[480px]:inline-flex">
             <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]/80" />
-            {langs[language][1]}
+            {langFilenames[language]}
           </span>
 
           <div className="ml-auto flex items-center gap-1.5 @[480px]:gap-2.5">
