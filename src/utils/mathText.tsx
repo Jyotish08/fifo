@@ -16,22 +16,55 @@ function normalizeAsciiMath(raw: string): string {
   s = s.replace(/([a-zA-Z])_\(([^)]+)\)/g, '$1_{$2}');
   // Convert power parentheses like 10^(9) -> 10^{9}
   s = s.replace(/\^\(([^)]+)\)/g, '^{$1}');
-  // Convert multi-char subscript/exponent identifiers carefully (keep single letters intact)
   s = s.replace(/\s*<=\s*/g, ' \\le ');
   s = s.replace(/\s*>=\s*/g, ' \\ge ');
   s = s.replace(/\s*!=\s*/g, ' \\ne ');
   s = s.replace(/\s*\*\s*/g, ' \\cdot ');
   s = s.replace(/\.\.\./g, '\\dots');
-  // Group large bare integer bounds visually (e.g. 200000 -> 200\,000) only for >= 5 digits
+  // Subtle visual grouping for large bare integers (>= 5 digits)
   s = s.replace(/\b(\d{1,3})(\d{3})(\d{3})\b/g, '$1\\,$2\\,$3');
-  s = s.replace(/\b(\d{1,3})(\d{3})\b/g, (_, a: string, b: string) => (a.length + b.length >= 5 ? `${a}\\,${b}` : `${a}${b}`));
+  s = s.replace(/\b(\d{1,3})(\d{3})\b/g, (_, a: string, b: string) =>
+    a.length + b.length >= 5 ? `${a}\\,${b}` : `${a}${b}`,
+  );
   return s;
 }
 
-// Match explicit code spans, explicit LaTeX, pseudo-code assignments like new_a[i_2] = old_a[i_1],
-// braced pairs like {x_i, y_i}, chained inequalities, subscript/power vars, and comparisons.
-const INLINE_TOKEN_RE =
-  /(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|`[^`\n]+`|\b(?:[a-z]+_[a-z]+\[[^\]]+\](?:\s*=\s*[a-z]+_[a-z]+\[[^\]]+\])?)\b|\{[a-zA-Z0-9_(),\s]+\}|(?:\b\d+\s*(?:<=|>=|<|>|=|!=)\s*)?(?:[a-zA-Z](?:_\([^)]+\)|_[a-zA-Z0-9]+|\^\{[^}]+\}|\^\d+)?(?:\[[^\]]+\])?(?:\s*(?:<=|>=|!=|<|>|=|\+|-|\*)\s*(?:(?:\d+\s*\*\s*)?10\^\d+|[a-zA-Z0-9]+(?:_\([^)]+\)|_[a-zA-Z0-9]+)?|\.\.\.))+)|\b[a-zA-Z]_\([^)]+\)|\b[a-zA-Z]_[a-zA-Z0-9]+\b|\b\d+\^(?:\([^)]+\)|\{[^}]+\}|\d+)\b|\b\d+\s*\*\s*10\^\d+\b|(?<=\s|\(|,)\.{3}(?=\s|\)|,|$))/g;
+// Single strict math operand:
+// - single letter variable optionally with subscript/exponent: n, k, a_1, a_i, i_j, i_(k-1), x^2
+// - integer or power of 10: 1, 200000, 10^9, 2 * 10^5
+const VAR = `(?:[a-zA-Z](?:_\\([^)]+\\)|_[a-zA-Z0-9]+|\\^\\{[^}]+\\}|\\^\\d+)?(?![a-zA-Z0-9_]))`;
+const NUM = `(?:\\d+(?:\\s*\\*\\s*10\\^\\d+|\\^(?:\\([^)]+\\)|\\{[^}]+\\}|\\d+))?)`;
+const ATOM = `(?:${VAR}|${NUM})`;
+
+// IMPORTANT: Every alternative starts and ends on a clean token boundary so English words
+// ("non-decreasing", "space-separated", "must be <= s", "output -1", "new_a[i_2]") are NEVER split mid-word.
+const INLINE_TOKEN_RE = new RegExp(
+  [
+    // 1. Explicit display/inline LaTeX
+    `\\$\\$[\\s\\S]+?\\$\\$`,
+    `\\$[^$\\n]+?\\$`,
+    // 2. Explicit inline code
+    '`[^`\\n]+`',
+    // 3. Multi-letter snake_case identifiers / array assignments (e.g. new_a[i_2] = old_a[i_1])
+    `\\b[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?(?:\\s*=\\s*[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?)?`,
+    // 4. Braced math sets containing subscripts or commas (e.g. {x_i, y_i})
+    `\\{${ATOM}(?:\\s*,\\s*${ATOM})+\\}`,
+    // 5. Inequalities & equality chains including ellipsis (e.g. a_1 <= a_2 <= ... <= a_n, x_i != y_i)
+    `(?<![a-zA-Z0-9_])${ATOM}(?:\\s+(?:<=|>=|!=|<|>|=)\\s+(?:${ATOM}|\\.\\.\\.))+(?![a-zA-Z0-9_])`,
+    // 6. Simple arithmetic expressions with spaces around + or * (e.g. "2 * q", "k + 1") — NOT hyphenated words
+    `(?<![a-zA-Z0-9_])${ATOM}(?:\\s+(?:\\+|\\*)\\s+${ATOM})+(?![a-zA-Z0-9_])`,
+    // 7. Standalone comparison followed by math operand (e.g. "<= s" in "must be <= s")
+    `(?:<=|>=|!=)\\s+${ATOM}(?![a-zA-Z0-9_])`,
+    // 8. Standalone subscripted variable (e.g. a_i, i_(k-1), x_i) or power (10^9, 2 * 10^5)
+    `(?<![a-zA-Z0-9_])(?:[a-zA-Z]_\\([^)]+\\)|[a-zA-Z]_[a-zA-Z0-9]+|\\d+\\s*\\*\\s*10\\^\\d+|\\d+\\^(?:\\([^)]+\\)|\\{[^}]+\\}|\\d+))(?![a-zA-Z0-9_])`,
+    // 9. Standalone math ellipsis separated by whitespace/punctuation
+    `(?<=\\s|\\(|,)\\.{3}(?=\\s|\\)|,|$)`,
+  ].join('|'),
+  'g',
+);
+
+// Extra safety guard for English prepositions/verbs that appear before standalone <= / >= / =
+const ENGLISH_BEFORE_CMP = /\b(?:be|is|are|was|were|to|at|of|in|by|or|and|with|for|than|from|have|has|had|must|can|will|not|output|print|return)\s*$/i;
 
 function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -40,6 +73,17 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
   for (const match of segment.matchAll(INLINE_TOKEN_RE)) {
     const token = match[0];
     const start = match.index ?? 0;
+
+    // Never swallow a plain English word as the left side of a comparison (e.g. "must be <= s")
+    const before = segment.slice(0, start);
+    if (/^[a-zA-Z]+\s+(?:<=|>=|!=|<|>|=)/.test(token) && token.match(/^[a-zA-Z]+/)![0].length > 1) {
+      // Multi-letter word matched shouldn't happen due to VAR, but guard anyway
+      continue;
+    }
+    if (/^[a-zA-Z]\s*$/.test(token) && ENGLISH_BEFORE_CMP.test(before + token)) {
+      continue;
+    }
+
     if (start > last) {
       out.push(<span key={`${keyPrefix}-t-${last}`}>{segment.slice(last, start)}</span>);
     }
@@ -62,23 +106,21 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
       );
     } else if (token.startsWith('`') && token.endsWith('`')) {
       out.push(<code key={`${keyPrefix}-c-${start}`}>{token.slice(1, -1)}</code>);
-    } else if (/[a-z]+_[a-z]+\[/.test(token)) {
-      // Preserve snake_case array assignments as clean inline code
+    } else if (/^[a-z]+_[a-z0-9_]+/.test(token)) {
+      // Keep snake_case identifiers & assignments as crisp inline code
       out.push(<code key={`${keyPrefix}-code-${start}`}>{token}</code>);
     } else if (token === '...') {
       out.push(
-        <span key={`${keyPrefix}-ell-${start}`} dangerouslySetInnerHTML={{ __html: renderKatex('\\dots', false) }} />,
+        <span
+          key={`${keyPrefix}-ell-${start}`}
+          dangerouslySetInnerHTML={{ __html: renderKatex('\\dots', false) }}
+        />,
       );
-    } else if (
-      /^\{[a-zA-Z0-9_(),\s]+\}$/.test(token) &&
-      !token.includes('_') &&
-      !token.includes(',')
-    ) {
-      out.push(<span key={`${keyPrefix}-raw-${start}`}>{token}</span>);
     } else {
-      const expr = token.startsWith('{') && token.endsWith('}')
-        ? `\\{${normalizeAsciiMath(token.slice(1, -1))}\\}`
-        : normalizeAsciiMath(token);
+      const expr =
+        token.startsWith('{') && token.endsWith('}')
+          ? `\\{${normalizeAsciiMath(token.slice(1, -1))}\\}`
+          : normalizeAsciiMath(token);
       out.push(
         <span
           key={`${keyPrefix}-a-${start}`}
@@ -119,7 +161,6 @@ export function MathProse({ text }: { text: string }) {
   return (
     <>
       {blocks.map((block, bIdx) => {
-        // Standalone display math block
         if (block.startsWith('$$') && block.endsWith('$$') && block.length > 4) {
           return (
             <div
@@ -140,7 +181,6 @@ export function MathProse({ text }: { text: string }) {
           );
         }
 
-        // Mixed intro lines + bullet list
         const intro = lines.slice(0, listStartIdx).join(' ').trim();
         const items: string[] = [];
         const outroLines: string[] = [];

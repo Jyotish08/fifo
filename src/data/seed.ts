@@ -193,16 +193,16 @@ export const problems: Problem[] = specs.map((problem) => ({
 }));
 
 export const contests: Contest[] = [
-  { id: '942', title: 'Codebase Round #942', status: 'live', date: 'Today · 16:00', duration: '2h 00m', ratedRange: 'All rated', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
-  { id: '943', title: 'Codebase Round #943 (Div. 2)', status: 'upcoming', date: 'Tomorrow · 18:00', duration: '2h 00m', ratedRange: '0 – 2400', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
-  { id: '941', title: 'Codebase Round #941 (Div. 1 + Div. 2)', status: 'past', date: 'Nov 12, 2024', duration: '2h 00m', ratedRange: '0 – 2800', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
-  { id: '940', title: 'Educational Codebase Round 158', status: 'past', date: 'Nov 08, 2024', duration: '2h 00m', ratedRange: '0 – 2100', format: 'CF-Scoring', problemIds: ['1001A', '1542B', '1709D', '1915G', '1924D'] },
-  { id: '939', title: 'Codebase Global Round 25', status: 'past', date: 'Nov 02, 2024', duration: '2h 30m', ratedRange: 'All rated', format: 'CF-Scoring', problemIds: ['1203D2', '1822G2', '2011C', '2048E', '1515F'] },
+  { id: '942', title: 'FIFO Round #942', status: 'live', date: 'Today · 16:00', duration: '2h 00m', ratedRange: 'All rated', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
+  { id: '943', title: 'FIFO Round #943 (Div. 2)', status: 'upcoming', date: 'Tomorrow · 18:00', duration: '2h 00m', ratedRange: '0 – 2400', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
+  { id: '941', title: 'FIFO Round #941 (Div. 1 + Div. 2)', status: 'past', date: 'Nov 12, 2024', duration: '2h 00m', ratedRange: '0 – 2800', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
+  { id: '940', title: 'Educational FIFO Round 158', status: 'past', date: 'Nov 08, 2024', duration: '2h 00m', ratedRange: '0 – 2100', format: 'CF-Scoring', problemIds: ['1001A', '1542B', '1709D', '1915G', '1924D'] },
+  { id: '939', title: 'FIFO Global Round 25', status: 'past', date: 'Nov 02, 2024', duration: '2h 30m', ratedRange: 'All rated', format: 'CF-Scoring', problemIds: ['1203D2', '1822G2', '2011C', '2048E', '1515F'] },
   { id: '938', title: 'ICPC World Finals Practice #4', status: 'past', date: 'Oct 26, 2024', duration: '5h 00m', ratedRange: 'Unrated', format: 'ICPC', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
-  { id: '937', title: 'Codebase Round #937 (Div. 3)', status: 'past', date: 'Oct 19, 2024', duration: '2h 00m', ratedRange: '0 – 1600', format: 'CF-Scoring', problemIds: ['1001A', '1985D', '1542B', '942D', '942E'] },
-  { id: '936', title: 'Codebase Div. 4 Practice Round #18', status: 'past', date: 'Oct 12, 2024', duration: '2h 00m', ratedRange: '0 – 1400', format: 'CF-Scoring', problemIds: ['1001A', '942A', '942B', '1985D', '1542B'] },
-  { id: '935', title: 'Codebase Round #935 (Div. 2)', status: 'past', date: 'Oct 04, 2024', duration: '2h 00m', ratedRange: '0 – 2100', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
-  { id: '934', title: 'Codebase Round #934 (Div. 1 + Div. 2)', status: 'past', date: 'Sep 27, 2024', duration: '2h 00m', ratedRange: '0 – 3000', format: 'CF-Scoring', problemIds: ['1203D2', '1822G2', '2011C', '2048E', '1515F'] },
+  { id: '937', title: 'FIFO Round #937 (Div. 3)', status: 'past', date: 'Oct 19, 2024', duration: '2h 00m', ratedRange: '0 – 1600', format: 'CF-Scoring', problemIds: ['1001A', '1985D', '1542B', '942D', '942E'] },
+  { id: '936', title: 'FIFO Div. 4 Practice Round #18', status: 'past', date: 'Oct 12, 2024', duration: '2h 00m', ratedRange: '0 – 1400', format: 'CF-Scoring', problemIds: ['1001A', '942A', '942B', '1985D', '1542B'] },
+  { id: '935', title: 'FIFO Round #935 (Div. 2)', status: 'past', date: 'Oct 04, 2024', duration: '2h 00m', ratedRange: '0 – 2100', format: 'CF-Scoring', problemIds: ['942A', '942B', '942C', '942D', '942E'] },
+  { id: '934', title: 'FIFO Round #934 (Div. 1 + Div. 2)', status: 'past', date: 'Sep 27, 2024', duration: '2h 00m', ratedRange: '0 – 3000', format: 'CF-Scoring', problemIds: ['1203D2', '1822G2', '2011C', '2048E', '1515F'] },
 ];
 
 const localCode = `#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int w;\n    cin >> w;\n    cout << (w > 2 && w % 2 == 0 ? "YES" : "NO") << '\\n';\n}`;
