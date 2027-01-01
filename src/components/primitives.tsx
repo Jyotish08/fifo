@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { Check, ChevronDown, CircleDashed } from 'lucide-react';
 import type { Verdict } from '../data/types';
 
@@ -29,6 +37,121 @@ export function Button({ variant = 'secondary', size = 'md', icon, className = '
       {icon}
       {children}
     </button>
+  );
+}
+
+export function useDismissiblePopover({
+  open,
+  onOpenChange,
+  rootRef,
+  triggerRef,
+}: {
+  open: boolean;
+  onOpenChange: (next: boolean) => void;
+  rootRef: RefObject<HTMLElement | null>;
+  triggerRef?: RefObject<HTMLElement | null>;
+}) {
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) {
+        onOpenChange(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onOpenChange(false);
+        triggerRef?.current?.focus();
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open, onOpenChange, rootRef, triggerRef]);
+}
+
+export function Popover({
+  open: controlledOpen,
+  onOpenChange,
+  trigger,
+  triggerClassName = '',
+  triggerAriaLabel,
+  triggerDisabled = false,
+  ariaHasPopup = 'menu',
+  contentRole = 'menu',
+  align = 'right',
+  className = '',
+  contentClassName = '',
+  children,
+}: {
+  open?: boolean;
+  onOpenChange?: (next: boolean) => void;
+  trigger: ReactNode;
+  triggerClassName?: string;
+  triggerAriaLabel?: string;
+  triggerDisabled?: boolean;
+  ariaHasPopup?: 'menu' | 'listbox' | 'dialog' | 'true';
+  contentRole?: 'menu' | 'listbox' | 'dialog';
+  align?: 'left' | 'right';
+  className?: string;
+  contentClassName?: string;
+  children: ReactNode;
+}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = (next: boolean) => {
+    if (!isControlled) setUncontrolledOpen(next);
+    onOpenChange?.(next);
+  };
+
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const contentId = useId();
+
+  useDismissiblePopover({
+    open,
+    onOpenChange: setOpen,
+    rootRef,
+    triggerRef,
+  });
+
+  return (
+    <div ref={rootRef} className={`relative ${className}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        disabled={triggerDisabled}
+        aria-label={triggerAriaLabel}
+        aria-haspopup={ariaHasPopup}
+        aria-expanded={open}
+        aria-controls={open ? contentId : undefined}
+        onClick={() => {
+          if (triggerDisabled) return;
+          setOpen(!open);
+        }}
+        className={triggerClassName}
+      >
+        {trigger}
+      </button>
+      {open && (
+        <div
+          id={contentId}
+          role={contentRole}
+          className={`popover-elevation fade-in absolute top-[calc(100%+6px)] z-50 rounded-lg border border-[#323642] bg-[#191b22] p-1 opacity-100 ${
+            align === 'right' ? 'right-0' : 'left-0'
+          } ${contentClassName}`}
+          style={{ backgroundColor: '#191b22' }}
+        >
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -12,6 +12,41 @@ function renderKatex(expr: string, displayMode = false): string {
 
 function normalizeAsciiMath(raw: string): string {
   let s = raw.trim();
+  // Convert scientific e-notation like 1e9 -> 10^{9}, -1e9 -> -10^{9}, 2e5 -> 2 \cdot 10^{5}
+  s = s.replace(
+    /(?<![a-zA-Z0-9_])(-?\d+)[eE]([+-]?\d+)(?![a-zA-Z0-9_])/g,
+    (_, mantissa: string, exp: string) => {
+      const cleanExp = exp.replace(/^\+/, '');
+      if (mantissa === '1') return `10^{${cleanExp}}`;
+      if (mantissa === '-1') return `-10^{${cleanExp}}`;
+      return `${mantissa} \\cdot 10^{${cleanExp}}`;
+    },
+  );
+  // Format dotted identifiers like nums.length -> \text{nums.length}
+  s = s.replace(
+    /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*\.[a-zA-Z][a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
+    (_, ident: string) => `\\text{${ident.replace(/_/g, '\\_')}}`,
+  );
+  // Format indexed identifiers like nums[i] -> \text{nums}[i], ans[child] -> \text{ans}[\text{child}]
+  s = s.replace(
+    /(?<![a-zA-Z0-9_\\])([a-zA-Z][a-zA-Z0-9_]*)((?:\[[^\]\n]+\])+)/g,
+    (_, name: string, brackets: string) => {
+      const formattedName = name.length > 1 ? `\\text{${name.replace(/_/g, '\\_')}}` : name;
+      const formattedBrackets = brackets.replace(/\[([^\]\n]+)\]/g, (__, inner: string) => {
+        const formattedInner = inner.replace(
+          /(?<![a-zA-Z0-9_\\])([a-zA-Z]{2,}[a-zA-Z0-9_]*)(?![a-zA-Z0-9_])/g,
+          (word: string) => `\\text{${word.replace(/_/g, '\\_')}}`,
+        );
+        return `[${formattedInner}]`;
+      });
+      return `${formattedName}${formattedBrackets}`;
+    },
+  );
+  // Format multi-letter identifiers inside pipes like |nums| -> |\text{nums}|
+  s = s.replace(
+    /\|([a-zA-Z]{2,}[a-zA-Z0-9_]*)\|/g,
+    (_, name: string) => `|\\text{${name.replace(/_/g, '\\_')}}|`
+  );
   // Convert parenthesized subscripts like i_(k-1) -> i_{k-1}
   s = s.replace(/([a-zA-Z])_\(([^)]+)\)/g, '$1_{$2}');
   // Convert negative/parenthesized exponents like 10^-5 -> 10^{-5}, 10^(9) -> 10^{9}
@@ -31,16 +66,18 @@ function normalizeAsciiMath(raw: string): string {
 }
 
 // Strict math atom:
-// - optional unary minus directly before a number or variable (e.g. -10^5, -1)
+// - optional unary minus directly before a number or variable (e.g. -10^5, -1, -1e9)
+// - pipe-delimited length atom: |s|, |t|, |a_i|
+// - dotted or indexed identifier: nums.length, nums[i]
 // - function call on single letter variable: h(x), f(n)
 // - variable with optional subscript/exponent: a_1, a_i, i_j, i_(k-1), x^2, A, B, C
-// - numeric literal with optional positive or negative exponent: 10^9, 10^-5, 2*10^5
-const VAR = `(?:[a-zA-Z](?:\\([a-zA-Z0-9,+-]+\\)|_\\([^)]+\\)|_[a-zA-Z0-9]+|\\^\\{[^}]+\\}|\\^-?\\d+)?(?![a-zA-Z0-9_]))`;
-const NUM = `(?:-?\\d+(?:\\s*\\*\\s*10\\^-?\\d+|\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+))?)`;
+// - numeric literal with optional scientific e-notation or exponent: 10^9, 10^-5, 2*10^5, 2e5, -1e9
+const VAR = `(?:\\|[a-zA-Z][a-zA-Z0-9_]*\\||[a-zA-Z][a-zA-Z0-9_]*\\.[a-zA-Z][a-zA-Z0-9_]*(?![a-zA-Z0-9_])|[a-zA-Z][a-zA-Z0-9_]*(?:\\[[a-zA-Z0-9_,+\\-\\s]+\\])+|[a-zA-Z](?:\\([a-zA-Z0-9,+-]+\\)|_\\([^)]+\\)|_[a-zA-Z0-9]+|\\^\\{[^}]+\\}|\\^-?\\d+)?(?![a-zA-Z0-9_]))`;
+const NUM = `(?:-?\\d+(?:[eE][+-]?\\d+|\\s*\\*\\s*10\\^-?\\d+|\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+))?)`;
 const ATOM = `(?:${NUM}|${VAR})`;
 const OP = `(?:<=|>=|!=|<|>|=|\\+|-|\\*)`;
-// Inside polynomial/equation expressions, allow tight operators like A*x^2, 4*A*C, B^2-4*A*C
-const TERM = `(?:${ATOM}(?:\\s*\\*\\s*${ATOM})*)`;
+// Inside polynomial/equation expressions, allow tight operators like A*x^2, 4*A*C, B^2-4*A*C, n-1
+const TERM = `(?:${ATOM}(?:(?:\\s*\\*\\s*|[+-])${ATOM})*)`;
 
 const INLINE_TOKEN_RE = new RegExp(
   [
@@ -60,8 +97,8 @@ const INLINE_TOKEN_RE = new RegExp(
     `(?<![a-zA-Z0-9_])${ATOM}(?:\\s*\\*\\s*${ATOM})+(?![a-zA-Z0-9_])`,
     // 7. Standalone comparison followed by math operand (e.g. "<= s" in "must be <= s")
     `(?:<=|>=|!=)\\s+${ATOM}(?![a-zA-Z0-9_])`,
-    // 8. Standalone subscripted variable (a_i, i_1, i_(k-1)) or power (10^-5, 10^9, x^2, B^2)
-    `(?<![a-zA-Z0-9_])(?:[a-zA-Z]_\\([^)]+\\)|[a-zA-Z]_[a-zA-Z0-9]+|[a-zA-Z]\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+)|-?\\d+\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+))(?![a-zA-Z0-9_])`,
+    // 8. Standalone subscripted variable (a_i, i_1, i_(k-1)), power (10^-5, 10^9, x^2, B^2), or scientific notation (2e5, -1e9)
+    `(?<![a-zA-Z0-9_])(?:[a-zA-Z]_\\([^)]+\\)|[a-zA-Z]_[a-zA-Z0-9]+|[a-zA-Z]\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+)|-?\\d+\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+)|-?\\d+[eE][+-]?\\d+)(?![a-zA-Z0-9_])`,
     // 9. Standalone function notation h(x)
     `(?<![a-zA-Z0-9_])[a-zA-Z]\\([a-zA-Z]\\)(?![a-zA-Z0-9_])`,
     // 10. Standalone math ellipsis separated by whitespace/punctuation
@@ -247,15 +284,64 @@ export const MathProse = memo(function MathProse({ text }: { text: string }) {
   );
 });
 
+function splitConstraintClauses(text: string): string[] {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const clauses: string[] = [];
+  let current = '';
+  let inDisplayMath = false;
+  let inInlineMath = false;
+
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    const next = normalized[i + 1];
+
+    if (ch === '\\' && next === '$') {
+      current += '\\$';
+      i++;
+      continue;
+    }
+
+    if (!inInlineMath && ch === '$' && next === '$') {
+      inDisplayMath = !inDisplayMath;
+      current += '$$';
+      i++;
+      continue;
+    }
+
+    if (!inDisplayMath && ch === '$') {
+      inInlineMath = !inInlineMath;
+      current += '$';
+      continue;
+    }
+
+    if (!inDisplayMath && ch === '\n') {
+      inInlineMath = false;
+      const trimmed = current.trim();
+      if (trimmed) clauses.push(trimmed);
+      current = '';
+      continue;
+    }
+
+    if (!inDisplayMath && !inInlineMath && ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed) clauses.push(trimmed);
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const trimmed = current.trim();
+  if (trimmed) clauses.push(trimmed);
+  return clauses;
+}
+
 /**
- * Renders newline-separated constraint lines as crisp, scannable rows with KaTeX math.
+ * Renders newline- and semicolon-separated constraint clauses as crisp, scannable rows with KaTeX math.
  */
 export const ConstraintsList = memo(function ConstraintsList({ text }: { text: string }) {
-  const lines = text
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const lines = splitConstraintClauses(text);
 
   if (lines.length === 0) return null;
 
