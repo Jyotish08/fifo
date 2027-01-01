@@ -93,6 +93,66 @@ function StandardHeader({ onOpen }: { onOpen: () => void }) {
   );
 }
 
+function WorkspaceTimer() {
+  const [remaining, setRemaining] = useState(18 * 60 + 42);
+  const [timerOpen, setTimerOpen] = useState(false);
+  const [timerPaused, setTimerPaused] = useState(false);
+  const [timerHidden, setTimerHidden] = useState(false);
+
+  useEffect(() => {
+    if (timerPaused || timerHidden) return;
+    const interval = window.setInterval(() => setRemaining((time) => Math.max(0, time - 1)), 1000);
+    return () => window.clearInterval(interval);
+  }, [timerPaused, timerHidden]);
+
+  const timer = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setTimerOpen((value) => !value)}
+        className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-mono text-[12px] tabular-nums text-[var(--text-secondary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+        aria-label="Timer controls"
+      >
+        <Clock3 size={13} />
+        {timerHidden ? <span className="sr-only">Timer hidden</span> : <span className="timer-label">{timer}</span>}
+      </button>
+      {timerOpen && (
+        <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-40 rounded-lg border border-[#323642] bg-[#191b22] p-1">
+          <button
+            type="button"
+            onClick={() => setTimerPaused((value) => !value)}
+            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
+          >
+            {timerPaused ? 'Resume timer' : 'Pause timer'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRemaining(18 * 60 + 42);
+              setTimerPaused(false);
+            }}
+            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
+          >
+            Reset to 18:42
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTimerHidden((value) => !value);
+              setTimerOpen(false);
+            }}
+            className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[#252833] hover:text-[var(--text)]"
+          >
+            {timerHidden ? 'Show timer' : 'Hide timer'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function WorkspaceHeader({
   onOpen,
   focusMode,
@@ -150,21 +210,10 @@ function WorkspaceHeader({
   const nextProblemId = seedMatch
     ? (seedIndex >= 0 && seedIndex < problems.length - 1 ? problems[seedIndex + 1].id : null)
     : (remoteMeta?.nextId ?? null);
-  const [remaining, setRemaining] = useState(18 * 60 + 42);
-  const [timerOpen, setTimerOpen] = useState(false);
-  const [timerPaused, setTimerPaused] = useState(false);
-  const [timerHidden, setTimerHidden] = useState(false);
   const [modeMenu, setModeMenu] = useState(false);
   const mode = useAppStore((state) => state.preferences.verdictMode);
   const setMode = useAppStore((state) => state.setVerdictMode);
 
-  useEffect(() => {
-    if (timerPaused || timerHidden) return;
-    const interval = window.setInterval(() => setRemaining((time) => Math.max(0, time - 1)), 1000);
-    return () => window.clearInterval(interval);
-  }, [timerPaused, timerHidden]);
-
-  const timer = `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
   const chooseMode = (nextMode: VerdictMode) => {
     setMode(nextMode);
     setModeMenu(false);
@@ -231,48 +280,7 @@ function WorkspaceHeader({
       </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setTimerOpen((value) => !value)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 font-mono text-[12px] tabular-nums text-[var(--text-secondary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-            aria-label="Timer controls"
-          >
-            <Clock3 size={13} />
-            {timerHidden ? <span className="sr-only">Timer hidden</span> : <span className="timer-label">{timer}</span>}
-          </button>
-          {timerOpen && (
-            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-40 rounded-lg border border-[#323642] bg-[#191b22] p-1">
-              <button
-                type="button"
-                onClick={() => setTimerPaused((value) => !value)}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
-              >
-                {timerPaused ? 'Resume timer' : 'Pause timer'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setRemaining(18 * 60 + 42);
-                  setTimerPaused(false);
-                }}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
-              >
-                Reset to 18:42
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTimerHidden((value) => !value);
-                  setTimerOpen(false);
-                }}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[#252833] hover:text-[var(--text)]"
-              >
-                {timerHidden ? 'Show timer' : 'Hide timer'}
-              </button>
-            </div>
-          )}
-        </div>
+        <WorkspaceTimer />
 
         <div className="hidden lg:flex">
           <Toggle checked={focusMode} onChange={setFocusMode} label="Focus" />

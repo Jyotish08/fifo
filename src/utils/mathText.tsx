@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import katex from 'katex';
 
 function renderKatex(expr: string, displayMode = false): string {
@@ -140,10 +140,10 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
   return out;
 }
 
-export function MathInline({ text }: { text: string }) {
+export const MathInline = memo(function MathInline({ text }: { text: string }) {
   if (!text) return null;
   return <>{renderAsciiInline(text, 'mi')}</>;
-}
+});
 
 const MARKDOWN_HEADING_LINE = /^(?:\*\*([^*\n]{1,40})\*\*:?|#{1,4}\s+(.+))$/;
 
@@ -155,7 +155,7 @@ const MARKDOWN_HEADING_LINE = /^(?:\*\*([^*\n]{1,40})\*\*:?|#{1,4}\s+(.+))$/;
  * - KaTeX math for both LaTeX ($...$, $$...$$) and ASCII (-10^5 <= A, B, C <= 10^5, 10^-5, B^2 - 4*A*C < 0)
  * - crisp inline code spans for multi-letter snake_case identifiers and assignments
  */
-export function MathProse({ text }: { text: string }) {
+export const MathProse = memo(function MathProse({ text }: { text: string }) {
   if (!text) return null;
   const blocks = text
     .replace(/\r\n/g, '\n')
@@ -245,12 +245,12 @@ export function MathProse({ text }: { text: string }) {
       })}
     </>
   );
-}
+});
 
 /**
  * Renders newline-separated constraint lines as crisp, scannable rows with KaTeX math.
  */
-export function ConstraintsList({ text }: { text: string }) {
+export const ConstraintsList = memo(function ConstraintsList({ text }: { text: string }) {
   const lines = text
     .replace(/\r\n/g, '\n')
     .split('\n')
@@ -271,4 +271,4 @@ export function ConstraintsList({ text }: { text: string }) {
       ))}
     </ul>
   );
-}
+});

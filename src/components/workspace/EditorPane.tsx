@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import CodeMirror, { type ViewUpdate } from '@uiw/react-codemirror';
 import { cpp } from '@codemirror/lang-cpp';
 import { java } from '@codemirror/lang-java';
@@ -12,6 +12,8 @@ import { draftKey, useAppStore } from '../../store/useAppStore';
 import { Button, Select, Toggle } from '../primitives';
 import { editorTheme } from './editorTheme';
 
+const DRAFT_DEBOUNCE_MS = 350;
+
 const langs = {
   'C++20': [cpp, 'solution.cpp'],
   'Python 3': [python, 'solution.py'],
@@ -19,43 +21,128 @@ const langs = {
   'Java 21': [java, 'Main.java'],
 } as const;
 
-export default function EditorPane({
+type PendingDraft = {
+  problemId: string;
+  language: Language;
+  value: string;
+};
+
+const EditorPane = memo(function EditorPane({
   problemId,
   language,
   isMultiTest = false,
   onReset,
+  flushDraftRef,
 }: {
   problemId: string;
   language: Language;
   isMultiTest?: boolean;
   strict?: boolean;
   onReset: () => void;
+  flushDraftRef?: MutableRefObject<(() => void) | null>;
 }) {
   const customTemplate = useAppStore((s) => s.customTemplates[language]);
   const template = customTemplate ?? getStarterTemplate(language, isMultiTest);
-  const code = useAppStore((s) => s.drafts[draftKey(problemId, language)]) ?? template;
+  const currentKey = draftKey(problemId, language);
+  const storeCode = useAppStore((s) => s.drafts[currentKey]) ?? template;
   const vimOn = useAppStore((s) => s.preferences.vimEnabled);
   const { updateDraft, setLanguage, updatePreferences } = useAppStore.getState();
+
+  const [localDraft, setLocalDraft] = useState<{ key: string; value: string } | null>(null);
   const [saved, setSaved] = useState(true);
   const [cursor, setCursor] = useState('Ln 1, Col 1');
   const [mode, setMode] = useState('NORMAL');
+
+  const debounceTimerRef = useRef<number | null>(null);
+  const pendingDraftRef = useRef<PendingDraft | null>(null);
+  const lastCursorRef = useRef('Ln 1, Col 1');
+  const lastModeRef = useRef('NORMAL');
+  const vimOnRef = useRef(vimOn);
+  vimOnRef.current = vimOn;
+
+  const code = localDraft && localDraft.key === currentKey ? localDraft.value : storeCode;
+
   const extensions = useMemo(
     () => [...(vimOn ? [vim()] : []), langs[language][0](), editorTheme],
     [language, vimOn],
   );
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSaved(true), 420);
-    return () => window.clearTimeout(timer);
-  }, [code]);
+  const flushDraft = useCallback((updateUi = true) => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    const pending = pendingDraftRef.current;
+    if (!pending) return;
+    pendingDraftRef.current = null;
+    useAppStore.getState().updateDraft(pending.problemId, pending.language, pending.value);
+    if (updateUi) {
+      setLocalDraft(null);
+      setSaved(true);
+    }
+  }, []);
 
-  const track = (u: ViewUpdate) => {
-    const head = u.state.selection.main.head;
-    const line = u.state.doc.lineAt(head);
-    setCursor(`Ln ${line.number}, Col ${head - line.from + 1}`);
-    const state = getCM(u.view)?.state.vim;
-    setMode(state?.insertMode ? 'INSERT' : state?.visualMode ? 'VISUAL' : 'NORMAL');
-  };
+  useEffect(() => {
+    if (!flushDraftRef) return;
+    flushDraftRef.current = () => flushDraft(true);
+    return () => {
+      flushDraftRef.current = null;
+    };
+  }, [flushDraftRef, flushDraft]);
+
+  useEffect(() => {
+    lastCursorRef.current = 'Ln 1, Col 1';
+    lastModeRef.current = 'NORMAL';
+    setCursor('Ln 1, Col 1');
+    setMode('NORMAL');
+    setSaved(true);
+    return () => {
+      flushDraft(false);
+    };
+  }, [problemId, language, flushDraft]);
+
+  useEffect(() => {
+    const handlePageHide = () => flushDraft(false);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushDraft]);
+
+  const track = useCallback((u: ViewUpdate) => {
+    if (u.selectionSet || u.docChanged) {
+      const head = u.state.selection.main.head;
+      const line = u.state.doc.lineAt(head);
+      const nextCursor = `Ln ${line.number}, Col ${head - line.from + 1}`;
+      if (nextCursor !== lastCursorRef.current) {
+        lastCursorRef.current = nextCursor;
+        setCursor(nextCursor);
+      }
+    }
+    if (vimOnRef.current) {
+      const state = getCM(u.view)?.state.vim;
+      const nextMode = state?.insertMode ? 'INSERT' : state?.visualMode ? 'VISUAL' : 'NORMAL';
+      if (nextMode !== lastModeRef.current) {
+        lastModeRef.current = nextMode;
+        setMode(nextMode);
+      }
+    }
+  }, []);
+
+  const handleChange = useCallback(
+    (value: string) => {
+      setLocalDraft({ key: currentKey, value });
+      setSaved(false);
+      pendingDraftRef.current = { problemId, language, value };
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        flushDraft(true);
+      }, DRAFT_DEBOUNCE_MS);
+    },
+    [currentKey, problemId, language, flushDraft],
+  );
 
   return (
     <>
@@ -70,6 +157,7 @@ export default function EditorPane({
             ariaLabel="Editor language"
             value={language}
             onChange={(v) => {
+              flushDraft(true);
               const next = v as Language;
               setLanguage(problemId, next);
               // Persist choice across problems so switching language sticks
@@ -94,7 +182,14 @@ export default function EditorPane({
             variant="ghost"
             className="h-8 px-2 text-xs"
             onClick={() => {
+              if (debounceTimerRef.current !== null) {
+                window.clearTimeout(debounceTimerRef.current);
+                debounceTimerRef.current = null;
+              }
+              pendingDraftRef.current = null;
+              setLocalDraft(null);
               updateDraft(problemId, language, template);
+              setSaved(true);
               onReset();
             }}
             icon={<RotateCcw size={12} />}
@@ -113,10 +208,7 @@ export default function EditorPane({
           theme="none"
           extensions={extensions}
           onUpdate={track}
-          onChange={(value) => {
-            setSaved(false);
-            updateDraft(problemId, language, value);
-          }}
+          onChange={handleChange}
           aria-label="Code editor"
         />
       </div>
@@ -134,4 +226,6 @@ export default function EditorPane({
       </div>
     </>
   );
-}
+});
+
+export default EditorPane;
