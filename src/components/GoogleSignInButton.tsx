@@ -59,6 +59,7 @@ export function GoogleSignInButton() {
   const signOut = useAppStore((s) => s.signOut);
   const btnRef = useRef<HTMLDivElement>(null);
   const [setupOpen, setSetupOpen] = useState(false);
+  const [gsiReady, setGsiReady] = useState(false);
   const clientId = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
 
   useEffect(() => {
@@ -179,14 +180,23 @@ export function GoogleSignInButton() {
     );
   }
 
-  // Distinct key prevents React from reusing the container node after sign-in,
-  // which previously left Google's imperatively injected iframe visible.
   return (
     <div
       key="fifo-gsi-button"
-      className="gsi-wrapper flex h-8 shrink-0 items-center overflow-hidden rounded-md border border-[var(--border)] bg-[#1a1b1f]"
+      className="gsi-wrapper relative flex h-8 min-w-[82px] shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--border)] bg-[#1a1b1f]"
     >
-      <div ref={btnRef} className="gsi-slot flex items-center" />
+      {!gsiReady && (
+        <span className="pointer-events-none select-none px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)]">
+          Sign in
+        </span>
+      )}
+      <div
+        ref={(el) => {
+          btnRef.current = el;
+          if (el && el.childElementCount > 0 && !gsiReady) setGsiReady(true);
+        }}
+        className={`gsi-slot flex items-center ${!gsiReady ? 'absolute inset-0 justify-center opacity-100' : ''}`}
+      />
     </div>
   );
 }

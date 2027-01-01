@@ -1,4 +1,4 @@
-export type Verdict = 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Memory Limit Exceeded' | 'Compilation Error';
+export type Verdict = 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Memory Limit Exceeded' | 'Compilation Error' | 'Runtime Error';
 export type Language = 'C++20' | 'Python 3' | 'Rust' | 'Java 21';
 export type IOMode = 'Standard' | 'Function';
 export type ContestStatus = 'live' | 'upcoming' | 'past';

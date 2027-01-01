@@ -63,7 +63,64 @@ const VALID_VERDICTS = new Set([
   'Time Limit Exceeded',
   'Memory Limit Exceeded',
   'Compilation Error',
+  'Runtime Error',
 ]);
+
+const SANDBOX_LANG_MAP: Record<string, string> = {
+  'C++20': 'cpp',
+  'Python 3': 'python',
+  'Java 21': 'java',
+  cpp: 'cpp',
+  python: 'python',
+  java: 'java',
+};
+
+function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: string): { pass: boolean; reason: string } {
+  const norm = (s: string) =>
+    s
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+$/g, ''))
+      .join('\n')
+      .trim();
+
+  const actual = norm(actualRaw);
+  const expected = norm(expectedRaw);
+  if (actual === expected) return { pass: true, reason: 'exact match' };
+
+  const type = (checkerType || 'exact').toLowerCase();
+  if (type === 'yes_no' || type === 'yes/no') {
+    const aTokens = actual.toUpperCase().split(/\s+/).filter(Boolean);
+    const eTokens = expected.toUpperCase().split(/\s+/).filter(Boolean);
+    if (aTokens.length === eTokens.length && aTokens.every((t, i) => t === eTokens[i])) {
+      return { pass: true, reason: 'yes/no match' };
+    }
+    return { pass: false, reason: 'yes/no output mismatch' };
+  }
+
+  if (type === 'float' || type === 'float_tol') {
+    const aTokens = actual.split(/\s+/).filter(Boolean);
+    const eTokens = expected.split(/\s+/).filter(Boolean);
+    if (aTokens.length !== eTokens.length) {
+      return { pass: false, reason: 'token count mismatch' };
+    }
+    const tol = 1e-5;
+    for (let i = 0; i < eTokens.length; i++) {
+      const av = Number(aTokens[i]);
+      const ev = Number(eTokens[i]);
+      if (Number.isNaN(av) || Number.isNaN(ev)) {
+        if (aTokens[i] !== eTokens[i]) return { pass: false, reason: `token ${i + 1} mismatch` };
+        continue;
+      }
+      const diff = Math.abs(av - ev);
+      const limit = Math.max(tol, tol * Math.abs(ev));
+      if (diff > limit) return { pass: false, reason: `float error ${diff.toExponential(2)} > 1e-5` };
+    }
+    return { pass: true, reason: 'within 1e-5 tolerance' };
+  }
+
+  return { pass: false, reason: 'output mismatch' };
+}
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -138,6 +195,160 @@ export default {
         });
       }
 
+      if (pathname === '/api/execute' && request.method === 'POST') {
+        if (!env.FIFO_SANDBOX_URL) {
+          return json({ error: 'Judge sandbox is not configured.' }, 503);
+        }
+        const body = (await request.json()) as {
+          language?: string;
+          source?: string;
+          stdin?: string;
+          expected?: string | null;
+          checkerType?: string;
+        };
+        const langKey = (body.language ?? '').trim();
+        const sandboxLang = SANDBOX_LANG_MAP[langKey];
+        if (!sandboxLang) {
+          return json(
+            {
+              error:
+                langKey === 'Rust'
+                  ? 'Rust is not installed on the judge sandbox yet. Please switch to C++20, Python 3, or Java 21.'
+                  : `Unsupported language: ${langKey}`,
+            },
+            400,
+          );
+        }
+        const source = typeof body.source === 'string' ? body.source : '';
+        if (!source.trim()) {
+          return json({ error: 'Source code cannot be empty.' }, 400);
+        }
+        if (source.length > 200_000) {
+          return json({ error: 'Source code exceeds maximum size.' }, 413);
+        }
+        const stdin = typeof body.stdin === 'string' ? body.stdin : '';
+        if (stdin.length > 200_000) {
+          return json({ error: 'Input exceeds maximum size.' }, 413);
+        }
+
+        const base = env.FIFO_SANDBOX_URL.replace(/\/+$/, '');
+        const authHeaders: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (env.FIFO_SANDBOX_BEARER_TOKEN) {
+          authHeaders['Authorization'] = `Bearer ${env.FIFO_SANDBOX_BEARER_TOKEN}`;
+        }
+        if (env.FIFO_INTERNAL_TOKEN) {
+          authHeaders['X-FIFO-Internal-Token'] = env.FIFO_INTERNAL_TOKEN;
+        }
+
+        const sessionId = `cf_${crypto.randomUUID().slice(0, 12)}`;
+        const hostSlug = 'fifo-balanced-parens';
+        let testId: string | null = null;
+
+        try {
+          const createRes = await fetch(`${base}/internal/tests`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              sessionId,
+              slug: hostSlug,
+              name: 'run',
+              input: stdin.endsWith('\n') ? stdin : `${stdin}\n`,
+            }),
+          });
+          if (!createRes.ok) {
+            const errText = await createRes.text();
+            return json({ error: `Sandbox test setup failed (${createRes.status}): ${errText.slice(0, 200)}` }, 502);
+          }
+          const created = (await createRes.json()) as { test?: { id?: string } };
+          testId = created.test?.id ?? null;
+          if (!testId) {
+            return json({ error: 'Sandbox did not return a test ID.' }, 502);
+          }
+
+          const runRes = await fetch(`${base}/internal/bench/run`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify({
+              sessionId,
+              slug: hostSlug,
+              language: sandboxLang,
+              source,
+              testIds: [testId],
+            }),
+          });
+          if (!runRes.ok) {
+            const errText = await runRes.text();
+            return json({ error: `Sandbox execution failed (${runRes.status}): ${errText.slice(0, 240)}` }, 502);
+          }
+          const runData = (await runRes.json()) as {
+            verdict?: string;
+            compileWarning?: string | null;
+            results?: Array<{
+              rawStdout?: string;
+              actual?: string;
+              stderr?: string;
+              exitCode?: number | null;
+              wallMs?: number;
+              cpuMs?: number;
+              verdict?: string;
+            }>;
+          };
+
+          const r = runData.results?.[0];
+          const stdout = typeof r?.rawStdout === 'string' ? r.rawStdout : typeof r?.actual === 'string' ? r.actual : '';
+          const stderr = typeof r?.stderr === 'string' ? r.stderr : '';
+          const exitCode = typeof r?.exitCode === 'number' ? r.exitCode : 0;
+          const wallMs = typeof r?.wallMs === 'number' ? r.wallMs : 0;
+          const cpuMs = typeof r?.cpuMs === 'number' ? r.cpuMs : 0;
+          const rawVerdict = (r?.verdict ?? runData.verdict ?? '').toUpperCase();
+
+          let verdict: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Compilation Error' | 'Runtime Error' | 'Ran';
+          let reason = '';
+
+          if (rawVerdict === 'CE') {
+            verdict = 'Compilation Error';
+            reason = 'Compilation failed';
+          } else if (rawVerdict === 'TLE') {
+            verdict = 'Time Limit Exceeded';
+            reason = 'Time limit exceeded';
+          } else if (rawVerdict === 'RE' || exitCode !== 0) {
+            verdict = 'Runtime Error';
+            reason = `Exited with code ${exitCode}`;
+          } else if (typeof body.expected === 'string' && body.expected.trim().length > 0) {
+            const cmp = compareOutputs(stdout, body.expected, body.checkerType ?? 'exact');
+            verdict = cmp.pass ? 'Accepted' : 'Wrong Answer';
+            reason = cmp.reason;
+          } else {
+            verdict = 'Ran';
+            reason = 'Executed on custom input';
+          }
+
+          return json({
+            ok: true,
+            verdict,
+            reason,
+            stdout,
+            stderr,
+            exitCode,
+            wallMs,
+            cpuMs,
+          });
+        } finally {
+          if (testId) {
+            try {
+              await fetch(
+                `${base}/internal/tests/${encodeURIComponent(testId)}?sessionId=${encodeURIComponent(sessionId)}&slug=${encodeURIComponent(hostSlug)}`,
+                { method: 'DELETE', headers: authHeaders },
+              );
+            } catch {
+              // Best-effort cleanup
+            }
+          }
+        }
+      }
+
       if (pathname === '/api/problems' && request.method === 'GET') {
         const q = (url.searchParams.get('q') ?? '').trim();
         const style = (url.searchParams.get('style') ?? '').trim();
@@ -157,8 +368,14 @@ export default {
           params.push(style);
         }
         if (outputType && outputType !== 'All') {
-          clauses.push(`output_type = ?${params.length + 1}`);
-          params.push(outputType);
+          if (outputType === 'float' || outputType === 'float_tol') {
+            clauses.push(`output_type IN ('float', 'float_tol')`);
+          } else if (outputType === 'multi' || outputType === 'multi_valid') {
+            clauses.push(`output_type IN ('multi', 'multi_valid')`);
+          } else {
+            clauses.push(`output_type = ?${params.length + 1}`);
+            params.push(outputType);
+          }
         }
         const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
 

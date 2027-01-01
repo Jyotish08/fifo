@@ -14,7 +14,8 @@ function normalizeAsciiMath(raw: string): string {
   let s = raw.trim();
   // Convert parenthesized subscripts like i_(k-1) -> i_{k-1}
   s = s.replace(/([a-zA-Z])_\(([^)]+)\)/g, '$1_{$2}');
-  // Convert power parentheses like 10^(9) -> 10^{9}
+  // Convert negative/parenthesized exponents like 10^-5 -> 10^{-5}, 10^(9) -> 10^{9}
+  s = s.replace(/\^(-?\d+)(?!\})/g, '^{$1}');
   s = s.replace(/\^\(([^)]+)\)/g, '^{$1}');
   s = s.replace(/\s*<=\s*/g, ' \\le ');
   s = s.replace(/\s*>=\s*/g, ' \\ge ');
@@ -29,15 +30,18 @@ function normalizeAsciiMath(raw: string): string {
   return s;
 }
 
-// Single strict math operand:
-// - single letter variable optionally with subscript/exponent: n, k, a_1, a_i, i_j, i_(k-1), x^2
-// - integer or power of 10: 1, 200000, 10^9, 2 * 10^5
-const VAR = `(?:[a-zA-Z](?:_\\([^)]+\\)|_[a-zA-Z0-9]+|\\^\\{[^}]+\\}|\\^\\d+)?(?![a-zA-Z0-9_]))`;
-const NUM = `(?:\\d+(?:\\s*\\*\\s*10\\^\\d+|\\^(?:\\([^)]+\\)|\\{[^}]+\\}|\\d+))?)`;
-const ATOM = `(?:${VAR}|${NUM})`;
+// Strict math atom:
+// - optional unary minus directly before a number or variable (e.g. -10^5, -1)
+// - function call on single letter variable: h(x), f(n)
+// - variable with optional subscript/exponent: a_1, a_i, i_j, i_(k-1), x^2, A, B, C
+// - numeric literal with optional positive or negative exponent: 10^9, 10^-5, 2*10^5
+const VAR = `(?:[a-zA-Z](?:\\([a-zA-Z0-9,+-]+\\)|_\\([^)]+\\)|_[a-zA-Z0-9]+|\\^\\{[^}]+\\}|\\^-?\\d+)?(?![a-zA-Z0-9_]))`;
+const NUM = `(?:-?\\d+(?:\\s*\\*\\s*10\\^-?\\d+|\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+))?)`;
+const ATOM = `(?:${NUM}|${VAR})`;
+const OP = `(?:<=|>=|!=|<|>|=|\\+|-|\\*)`;
+// Inside polynomial/equation expressions, allow tight operators like A*x^2, 4*A*C, B^2-4*A*C
+const TERM = `(?:${ATOM}(?:\\s*\\*\\s*${ATOM})*)`;
 
-// IMPORTANT: Every alternative starts and ends on a clean token boundary so English words
-// ("non-decreasing", "space-separated", "must be <= s", "output -1", "new_a[i_2]") are NEVER split mid-word.
 const INLINE_TOKEN_RE = new RegExp(
   [
     // 1. Explicit display/inline LaTeX
@@ -49,22 +53,22 @@ const INLINE_TOKEN_RE = new RegExp(
     `\\b[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?(?:\\s*=\\s*[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?)?`,
     // 4. Braced math sets containing subscripts or commas (e.g. {x_i, y_i})
     `\\{${ATOM}(?:\\s*,\\s*${ATOM})+\\}`,
-    // 5. Inequalities & equality chains including ellipsis (e.g. a_1 <= a_2 <= ... <= a_n, x_i != y_i)
-    `(?<![a-zA-Z0-9_])${ATOM}(?:\\s+(?:<=|>=|!=|<|>|=)\\s+(?:${ATOM}|\\.\\.\\.))+(?![a-zA-Z0-9_])`,
-    // 6. Simple arithmetic expressions with spaces around + or * (e.g. "2 * q", "k + 1") — NOT hyphenated words
-    `(?<![a-zA-Z0-9_])${ATOM}(?:\\s+(?:\\+|\\*)\\s+${ATOM})+(?![a-zA-Z0-9_])`,
+    // 5. Full equations / polynomials / inequality chains (handles: h(x) = A*x^2 + B*x + C,
+    //    -10^5 <= A, B, C <= 10^5, B^2 - 4*A*C < 0, a_1 <= a_2 <= ... <= a_n, 1 <= i_j <= n)
+    `(?<![a-zA-Z0-9_])${TERM}(?:\\s*,\\s*${TERM})*(?:\\s+${OP}\\s+(?:${TERM}|\\.\\.\\.)(?:\\s*,\\s*${TERM})*)+(?![a-zA-Z0-9_])`,
+    // 6. Tight polynomial/product terms without surrounding '=' (e.g. A*x^2, 4*A*C, 2*q)
+    `(?<![a-zA-Z0-9_])${ATOM}(?:\\s*\\*\\s*${ATOM})+(?![a-zA-Z0-9_])`,
     // 7. Standalone comparison followed by math operand (e.g. "<= s" in "must be <= s")
     `(?:<=|>=|!=)\\s+${ATOM}(?![a-zA-Z0-9_])`,
-    // 8. Standalone subscripted variable (e.g. a_i, i_(k-1), x_i) or power (10^9, 2 * 10^5)
-    `(?<![a-zA-Z0-9_])(?:[a-zA-Z]_\\([^)]+\\)|[a-zA-Z]_[a-zA-Z0-9]+|\\d+\\s*\\*\\s*10\\^\\d+|\\d+\\^(?:\\([^)]+\\)|\\{[^}]+\\}|\\d+))(?![a-zA-Z0-9_])`,
-    // 9. Standalone math ellipsis separated by whitespace/punctuation
+    // 8. Standalone subscripted variable (a_i, i_1, i_(k-1)) or power (10^-5, 10^9, x^2, B^2)
+    `(?<![a-zA-Z0-9_])(?:[a-zA-Z]_\\([^)]+\\)|[a-zA-Z]_[a-zA-Z0-9]+|[a-zA-Z]\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+)|-?\\d+\\^(?:\\([^)]+\\)|\\{[^}]+\\}|-?\\d+))(?![a-zA-Z0-9_])`,
+    // 9. Standalone function notation h(x)
+    `(?<![a-zA-Z0-9_])[a-zA-Z]\\([a-zA-Z]\\)(?![a-zA-Z0-9_])`,
+    // 10. Standalone math ellipsis separated by whitespace/punctuation
     `(?<=\\s|\\(|,)\\.{3}(?=\\s|\\)|,|$)`,
   ].join('|'),
   'g',
 );
-
-// Extra safety guard for English prepositions/verbs that appear before standalone <= / >= / =
-const ENGLISH_BEFORE_CMP = /\b(?:be|is|are|was|were|to|at|of|in|by|or|and|with|for|than|from|have|has|had|must|can|will|not|output|print|return)\s*$/i;
 
 function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -74,15 +78,10 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
     const token = match[0];
     const start = match.index ?? 0;
 
-    // Never swallow a plain English word as the left side of a comparison (e.g. "must be <= s")
-    const before = segment.slice(0, start);
-    if (/^[a-zA-Z]+\s+(?:<=|>=|!=|<|>|=)/.test(token) && token.match(/^[a-zA-Z]+/)![0].length > 1) {
-      // Multi-letter word matched shouldn't happen due to VAR, but guard anyway
-      continue;
-    }
-    if (/^[a-zA-Z]\s*$/.test(token) && ENGLISH_BEFORE_CMP.test(before + token)) {
-      continue;
-    }
+    // Guard against matching a lone English word with a hyphen
+    if (/^[a-zA-Z]+-[a-zA-Z]+$/.test(token)) continue;
+    // Guard against matching "- 4" style prose words or standalone comma chains that aren't comparisons
+    if (/^-\d+$/.test(token) && start > 0 && /[a-zA-Z]/.test(segment[start - 1])) continue;
 
     if (start > last) {
       out.push(<span key={`${keyPrefix}-t-${last}`}>{segment.slice(last, start)}</span>);
@@ -106,8 +105,7 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
       );
     } else if (token.startsWith('`') && token.endsWith('`')) {
       out.push(<code key={`${keyPrefix}-c-${start}`}>{token.slice(1, -1)}</code>);
-    } else if (/^[a-z]+_[a-z0-9_]+/.test(token)) {
-      // Keep snake_case identifiers & assignments as crisp inline code
+    } else if (/^[a-z]{2,}_[a-z0-9_]+/.test(token)) {
       out.push(<code key={`${keyPrefix}-code-${start}`}>{token}</code>);
     } else if (token === '...') {
       out.push(
@@ -145,10 +143,10 @@ export function MathInline({ text }: { text: string }) {
 
 /**
  * Renders multi-paragraph competitive programming statements with proper:
- * - paragraph spacing
+ * - paragraph spacing and centered equation lines (e.g. h(x) = A*x^2 + B*x + C)
  * - semantic bullet lists (lines starting with "- " or "* ")
- * - KaTeX math for both LaTeX ($...$, $$...$$) and raw ASCII (a_1 <= a_2 <= ... <= a_n, 10^9, i_(k-1))
- * - crisp inline code spans for snake_case identifiers and assignments
+ * - KaTeX math for both LaTeX ($...$, $$...$$) and ASCII (-10^5 <= A, B, C <= 10^5, 10^-5, B^2 - 4*A*C < 0)
+ * - crisp inline code spans for multi-letter snake_case identifiers and assignments
  */
 export function MathProse({ text }: { text: string }) {
   if (!text) return null;
@@ -166,6 +164,23 @@ export function MathProse({ text }: { text: string }) {
             <div
               key={`b-${bIdx}`}
               dangerouslySetInnerHTML={{ __html: renderKatex(block.slice(2, -2).trim(), true) }}
+            />
+          );
+        }
+
+        // Promote standalone single-line ASCII equations like "h(x) = A*x^2 + B*x + C" to display math
+        if (
+          !block.includes('\n') &&
+          block.length <= 64 &&
+          /^[a-zA-Z](?:\([a-zA-Z0-9,\s]+\))?\s*=\s*[a-zA-Z0-9_^*+\-\s()]+$/.test(block) &&
+          /[\^*]|=/.test(block) &&
+          !block.includes(' is ') &&
+          !block.includes(' the ')
+        ) {
+          return (
+            <div
+              key={`b-eq-${bIdx}`}
+              dangerouslySetInnerHTML={{ __html: renderKatex(normalizeAsciiMath(block), true) }}
             />
           );
         }

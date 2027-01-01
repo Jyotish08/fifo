@@ -45,8 +45,12 @@ function SearchTrigger({ onOpen, workspace = false }: { onOpen: () => void; work
   return (
     <button
       type="button"
-      onClick={onOpen}
-      className={`flex h-8 items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text-prose)] ${
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onOpen();
+      }}
+      className={`flex h-8 cursor-pointer items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text-prose)] ${
         workspace ? 'w-8 justify-center px-0' : 'w-[216px]'
       }`}
       aria-label="Open command palette"
@@ -74,7 +78,7 @@ function StandardHeader({ onOpen }: { onOpen: () => void }) {
     { label: 'Profile', to: '/u/user_0x', active: location.pathname.startsWith('/u/') },
   ];
   return (
-    <header className="standard-header sticky top-0 z-40 flex h-12 items-stretch border-b border-[var(--border)] bg-[var(--surface-0)]/95 px-5 backdrop-blur-md">
+    <header className="standard-header sticky top-0 z-40 flex h-12 items-stretch border-b border-[var(--border)] bg-[var(--surface-0)] px-5">
       <Link to="/problems" className="mr-7 flex shrink-0 items-center">
         <Logo />
       </Link>
@@ -182,32 +186,30 @@ function WorkspaceHeader({
   };
 
   return (
-    <header className="workspace-header sticky top-0 z-40 flex h-12 items-center border-b border-[var(--border)] bg-[var(--surface-0)]/95 px-4 backdrop-blur-md">
+    <header className="workspace-header sticky top-0 z-40 flex h-12 items-center border-b border-[var(--border)] bg-[var(--surface-0)] px-4">
       <Link to="/problems" className="mr-3.5 flex shrink-0 items-center">
         <Logo compact />
       </Link>
       <span className="mr-3.5 h-4 w-px bg-[var(--border)]" />
-      {!focusMode && (
-        <div className="workspace-breadcrumb flex min-w-0 items-center gap-2 overflow-hidden text-[12px]">
-          <Link to="/problems" className="shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)]">
-            Problems
-          </Link>
-          <span className="text-[var(--text-muted)]/60">/</span>
-          <span className="truncate font-medium text-[var(--text)]">
-            <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">{id}</span>
-            {problemTitle && <span className="ml-2">{problemTitle}</span>}
+      <div className="workspace-breadcrumb flex min-w-0 items-center gap-2 overflow-hidden text-[12px]">
+        <Link to="/problems" className="shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)]">
+          Problems
+        </Link>
+        <span className="text-[var(--text-muted)]/60">/</span>
+        <span className="truncate font-medium text-[var(--text)]">
+          <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">{id}</span>
+          {problemTitle && <span className="ml-2">{problemTitle}</span>}
+        </span>
+        {problemRating > 0 ? (
+          <span className="hidden shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium sm:inline">
+            <RatingText rating={problemRating} />
           </span>
-          {problemRating > 0 ? (
-            <span className="hidden shrink-0 rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10.5px] font-medium sm:inline">
-              <RatingText rating={problemRating} />
-            </span>
-          ) : remoteMeta?.outputType ? (
-            <span className="hidden shrink-0 sm:inline-flex">
-              <CheckerBadge type={remoteMeta.outputType} />
-            </span>
-          ) : null}
-        </div>
-      )}
+        ) : remoteMeta?.outputType ? (
+          <span className="hidden shrink-0 sm:inline-flex">
+            <CheckerBadge type={remoteMeta.outputType} />
+          </span>
+        ) : null}
+      </div>
 
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <div className="relative">
@@ -221,11 +223,11 @@ function WorkspaceHeader({
             {timerHidden ? <span className="sr-only">Timer hidden</span> : <span className="timer-label">{timer}</span>}
           </button>
           {timerOpen && (
-            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-40 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] p-1">
+            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-40 rounded-lg border border-[#323642] bg-[#191b22] p-1">
               <button
                 type="button"
                 onClick={() => setTimerPaused((value) => !value)}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
               >
                 {timerPaused ? 'Resume timer' : 'Pause timer'}
               </button>
@@ -235,7 +237,7 @@ function WorkspaceHeader({
                   setRemaining(18 * 60 + 42);
                   setTimerPaused(false);
                 }}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]"
               >
                 Reset to 18:42
               </button>
@@ -245,7 +247,7 @@ function WorkspaceHeader({
                   setTimerHidden((value) => !value);
                   setTimerOpen(false);
                 }}
-                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]"
+                className="w-full rounded-[5px] px-2.5 py-1.5 text-left text-xs text-[var(--text-secondary)] hover:bg-[#252833] hover:text-[var(--text)]"
               >
                 {timerHidden ? 'Show timer' : 'Hide timer'}
               </button>
@@ -263,7 +265,7 @@ function WorkspaceHeader({
           size="sm"
           onClick={() => dispatchAction('run')}
           icon={<Play size={11} />}
-          title="Run tests (⌘↵)"
+          aria-label="Run tests"
         >
           Run
         </Button>
@@ -275,7 +277,7 @@ function WorkspaceHeader({
             className="rounded-r-none"
             onClick={() => dispatchAction('submit')}
             icon={<Send size={11} />}
-            title="Submit solution (⌘⇧↵)"
+            aria-label="Submit solution"
           >
             Submit
           </Button>
@@ -288,7 +290,7 @@ function WorkspaceHeader({
             <ChevronDown size={12} />
           </button>
           {modeMenu && (
-            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-44 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] p-1">
+            <div className="popover-elevation fade-in absolute right-0 top-[calc(100%+6px)] z-50 w-44 rounded-lg border border-[#323642] bg-[#191b22] p-1">
               {(['Practice Assist', 'Contest Strict'] as VerdictMode[]).map((item) => (
                 <button
                   key={item}
@@ -296,8 +298,8 @@ function WorkspaceHeader({
                   onClick={() => chooseMode(item)}
                   className={`flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-xs transition ${
                     mode === item
-                      ? 'bg-[var(--accent-soft)] font-medium text-[#9ec2ff]'
-                      : 'text-[var(--text-prose)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]'
+                      ? 'bg-[#1f2f4d] font-medium text-[#9ec2ff]'
+                      : 'text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]'
                   }`}
                 >
                   {item}
@@ -310,7 +312,11 @@ function WorkspaceHeader({
 
         <button
           type="button"
-          onClick={onOpen}
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onOpen();
+          }}
           className="hidden h-8 w-8 items-center justify-center rounded-md text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)] lg:inline-flex"
           aria-label="Search"
         >

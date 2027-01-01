@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
 import { problems as fallbackProblems } from '../data/seed';
 import { useAppStore } from '../store/useAppStore';
@@ -9,49 +9,95 @@ import { fetchProblems, type RemoteProblemSummary } from '../utils/api';
 type StatusFilter = 'All' | 'Solved' | 'Attempted' | 'Unseen';
 const PAGE_SIZE = 50;
 
-const CHECKER_TYPES = new Set(['exact', 'multi', 'yes_no', 'yes/no', 'float', 'standard', 'function']);
+const INTERNAL_NOISE_TAGS = new Set([
+  'exact',
+  'multi',
+  'multi_valid',
+  'yes_no',
+  'yes/no',
+  'float',
+  'float_tol',
+  'standard',
+  'function',
+  'interview clean',
+  'interview_clean',
+  'pure algo',
+  'pure_algo',
+  'spec heavy',
+  'spec_heavy',
+]);
 
 function formatLimit(ms: number): string {
   return ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 }
 
 /**
- * Extracts a clean, non-redundant setting label from raw problem tags,
- * stripping duplicated checker names and awkward mid-word truncations.
+ * Extracts a clean, non-redundant setting label from problem tags:
+ * - removes internal pipeline labels ("interview clean", "pure algo", etc.)
+ * - removes duplicated checker names ("exact", "multi", "float_tol")
+ * - skips tags that duplicate the problem title (e.g. FIFO-0011)
  */
-function extractSetting(tags: string[], outputType: string): string {
+function extractSetting(title: string, tags: string[], outputType: string): string {
   const normalizedType = (outputType || '').toLowerCase();
+  const normalizedTitle = title.trim().toLowerCase();
   const candidate = tags.find((tag) => {
     const clean = tag.trim().toLowerCase();
-    return clean && clean !== normalizedType && !CHECKER_TYPES.has(clean);
+    if (!clean) return false;
+    if (clean === normalizedType || INTERNAL_NOISE_TAGS.has(clean)) return false;
+    if (clean === normalizedTitle) return false;
+    return true;
   });
   if (!candidate) return '';
-  const trimmed = candidate.trim();
-  // Clean up truncated phrases from raw metadata (e.g. "Neighborhood Study Club Partnerships in ")
-  const cleaned = trimmed.replace(/\s+(?:in|of|the|a|an|for|and|with|where|who|on|to|at|by)$/i, '').trim();
-  if (cleaned.length <= 42) return cleaned;
-  const slice = cleaned.slice(0, 42);
+  const cleaned = candidate
+    .trim()
+    .replace(/\s+(?:in|of|the|a|an|for|and|with|where|who|on|to|at|by|is|are)$/i, '')
+    .trim();
+  if (cleaned.toLowerCase() === normalizedTitle) return '';
+  if (cleaned.length <= 46) return cleaned;
+  const slice = cleaned.slice(0, 46);
   const lastSpace = slice.lastIndexOf(' ');
   return `${(lastSpace > 20 ? slice.slice(0, lastSpace) : slice).trim()}…`;
 }
 
 export default function ProblemsetPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const submissions = useAppStore((state) => state.submissions);
-  const [status, setStatus] = useState<StatusFilter>('All');
-  const [outputType, setOutputType] = useState('All');
-  const [showContext, setShowContext] = useState(false);
-  const [queryInput, setQueryInput] = useState('');
-  const [query, setQuery] = useState('');
-  const [page, setPage] = useState(1);
+
+  const status = (searchParams.get('status') as StatusFilter) || 'All';
+  const outputType = searchParams.get('checker') || 'All';
+  const query = searchParams.get('q') || '';
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
+  const showContext = searchParams.get('setting') === '1';
+
+  const [queryInput, setQueryInput] = useState(query);
   const [remoteItems, setRemoteItems] = useState<RemoteProblemSummary[] | null>(null);
   const [remoteTotal, setRemoteTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
+  const updateParams = (updates: Record<string, string | null>) => {
+    const next = new URLSearchParams(searchParams);
+    for (const [k, v] of Object.entries(updates)) {
+      if (!v || (k === 'page' && v === '1') || ((k === 'status' || k === 'checker') && v === 'All')) {
+        next.delete(k);
+      } else {
+        next.set(k, v);
+      }
+    }
+    setSearchParams(next, { replace: true });
+  };
+
+  // Sync URL query back to input when user clicks Reset / navigates history
   useEffect(() => {
+    setQueryInput(query);
+  }, [query]);
+
+  // Debounce search input -> URL params
+  useEffect(() => {
+    const trimmed = queryInput.trim();
+    if (trimmed === query) return;
     const t = window.setTimeout(() => {
-      setPage(1);
-      setQuery(queryInput.trim());
-    }, 180);
+      updateParams({ q: trimmed || null, page: '1' });
+    }, 200);
     return () => window.clearTimeout(t);
   }, [queryInput]);
 
@@ -134,11 +180,8 @@ export default function ProblemsetPage() {
   const hasActiveFilters = status !== 'All' || outputType !== 'All' || queryInput.trim() !== '';
 
   const clearFilters = () => {
-    setStatus('All');
-    setOutputType('All');
     setQueryInput('');
-    setQuery('');
-    setPage(1);
+    setSearchParams({}, { replace: true });
   };
 
   return (
@@ -152,7 +195,6 @@ export default function ProblemsetPage() {
         </div>
       </div>
 
-      {/* Unified toolbar with consistent 32px control rhythm */}
       <section
         className="panel mb-4 flex flex-wrap items-center gap-2.5 rounded-lg px-3 py-2.5"
         aria-label="Problem filters"
@@ -161,7 +203,7 @@ export default function ProblemsetPage() {
           ariaLabel="Status filter"
           prefix="Status:"
           value={status}
-          onChange={(v) => setStatus(v as StatusFilter)}
+          onChange={(v) => updateParams({ status: v, page: '1' })}
           options={['All', 'Solved', 'Attempted', 'Unseen']}
           minWidthClass="min-w-[126px]"
         />
@@ -169,10 +211,7 @@ export default function ProblemsetPage() {
           ariaLabel="Checker filter"
           prefix="Checker:"
           value={outputType}
-          onChange={(v) => {
-            setOutputType(v);
-            setPage(1);
-          }}
+          onChange={(v) => updateParams({ checker: v, page: '1' })}
           options={[
             { value: 'All', label: 'All' },
             { value: 'exact', label: 'exact' },
@@ -183,7 +222,11 @@ export default function ProblemsetPage() {
           minWidthClass="min-w-[132px]"
         />
         <div className="mx-1 hidden h-4 w-px bg-[var(--border)] sm:block" />
-        <Toggle checked={showContext} onChange={setShowContext} label="Show setting" />
+        <Toggle
+          checked={showContext}
+          onChange={(next) => updateParams({ setting: next ? '1' : null })}
+          label="Show setting"
+        />
 
         <div className="ml-auto flex items-center gap-2">
           <div className="relative">
@@ -199,8 +242,7 @@ export default function ProblemsetPage() {
                 type="button"
                 onClick={() => {
                   setQueryInput('');
-                  setQuery('');
-                  setPage(1);
+                  updateParams({ q: null, page: '1' });
                 }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text)]"
                 aria-label="Clear search"
@@ -217,7 +259,6 @@ export default function ProblemsetPage() {
         </div>
       </section>
 
-      {/* Balanced, noise-free table with zero duplicate columns */}
       <div className="problemset-table panel overflow-x-auto rounded-lg">
         <div className="min-w-[600px]">
           <div className="grid grid-cols-[44px_108px_minmax(240px,1fr)_96px_124px] items-center border-b border-[var(--border)] bg-[var(--surface-0)] px-4 py-2.5 text-[10.5px] font-semibold uppercase tracking-[0.07em] text-[var(--text-muted)]">
@@ -249,7 +290,7 @@ export default function ProblemsetPage() {
             <div className="divide-y divide-[var(--border-subtle)]">
               {filtered.map((problem) => {
                 const problemStatus = statuses.get(problem.id) ?? 'unseen';
-                const setting = showContext ? extractSetting(problem.tags, problem.outputType) : '';
+                const setting = showContext ? extractSetting(problem.title, problem.tags, problem.outputType) : '';
                 return (
                   <Link
                     key={problem.id}
@@ -303,27 +344,33 @@ export default function ProblemsetPage() {
 
           <div className="flex min-h-11 items-center justify-between border-t border-[var(--border)] bg-[var(--surface-0)] px-4 text-[11.5px] text-[var(--text-muted)]">
             <span className="tabular-nums">
-              Showing <span className="text-[var(--text-secondary)]">{rangeStart}–{rangeEnd}</span> of{' '}
-              <span className="text-[var(--text-secondary)]">{totalCount.toLocaleString()}</span>
+              {loading ? (
+                'Loading…'
+              ) : (
+                <>
+                  Showing <span className="text-[var(--text-secondary)]">{rangeStart}–{rangeEnd}</span> of{' '}
+                  <span className="text-[var(--text-secondary)]">{totalCount.toLocaleString()}</span>
+                </>
+              )}
             </span>
             <div className="flex items-center gap-1.5">
               <Button
                 size="sm"
                 className="h-7 px-2 text-[11.5px]"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={loading || page <= 1}
+                onClick={() => updateParams({ page: String(Math.max(1, page - 1)) })}
                 icon={<ChevronLeft size={12} />}
               >
                 Prev
               </Button>
-              <span className="min-w-[54px] text-center font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
-                {page} / {totalPages}
+              <span className="min-w-[64px] text-center font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
+                {loading ? '—' : `${page} / ${totalPages}`}
               </span>
               <Button
                 size="sm"
                 className="h-7 px-2 text-[11.5px]"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                disabled={loading || page >= totalPages}
+                onClick={() => updateParams({ page: String(Math.min(totalPages, page + 1)) })}
               >
                 Next <ChevronRight size={12} />
               </Button>

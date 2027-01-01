@@ -6,7 +6,7 @@ import { python } from '@codemirror/lang-python';
 import { rust } from '@codemirror/lang-rust';
 import { getCM, vim } from '@replit/codemirror-vim';
 import { RotateCcw } from 'lucide-react';
-import { languageOptions, templates } from '../../data/templates';
+import { getStarterTemplate, languageOptions } from '../../data/templates';
 import type { Language } from '../../data/types';
 import { draftKey, useAppStore } from '../../store/useAppStore';
 import { Button, Select, Toggle } from '../primitives';
@@ -22,14 +22,17 @@ const langs = {
 export default function EditorPane({
   problemId,
   language,
+  isMultiTest = false,
   onReset,
 }: {
   problemId: string;
   language: Language;
+  isMultiTest?: boolean;
   strict?: boolean;
   onReset: () => void;
 }) {
-  const template = useAppStore((s) => s.customTemplates[language]) ?? templates[language];
+  const customTemplate = useAppStore((s) => s.customTemplates[language]);
+  const template = customTemplate ?? getStarterTemplate(language, isMultiTest);
   const code = useAppStore((s) => s.drafts[draftKey(problemId, language)]) ?? template;
   const vimOn = useAppStore((s) => s.preferences.vimEnabled);
   const { updateDraft, setLanguage, updatePreferences } = useAppStore.getState();
@@ -66,7 +69,12 @@ export default function EditorPane({
           <Select
             ariaLabel="Editor language"
             value={language}
-            onChange={(v) => setLanguage(problemId, v as Language)}
+            onChange={(v) => {
+              const next = v as Language;
+              setLanguage(problemId, next);
+              // Persist choice across problems so switching language sticks
+              updatePreferences({ defaultLanguage: next });
+            }}
             options={[...languageOptions]}
             menuAlign="right"
             minWidthClass="min-w-[106px]"
@@ -90,7 +98,7 @@ export default function EditorPane({
               onReset();
             }}
             icon={<RotateCcw size={12} />}
-            title="Reset to template"
+            aria-label="Reset code to template"
           >
             Reset
           </Button>

@@ -103,9 +103,10 @@ export function Select({
       {open && (
         <div
           role="listbox"
-          className={`popover-elevation fade-in absolute top-[calc(100%+6px)] z-50 max-h-[260px] min-w-full overflow-y-auto rounded-lg border border-[var(--border-strong)] bg-[var(--surface-2)] p-1 ${
+          className={`popover-elevation fade-in absolute top-[calc(100%+6px)] z-50 max-h-[260px] min-w-full overflow-y-auto rounded-lg border border-[#323642] bg-[#191b22] p-1 opacity-100 ${
             menuAlign === 'right' ? 'right-0' : 'left-0'
           }`}
+          style={{ backgroundColor: '#191b22' }}
         >
           {normalized.map((opt) => {
             const selected = opt.value === value;
@@ -121,8 +122,8 @@ export function Select({
                 }}
                 className={`flex w-full items-center justify-between gap-3 rounded-[5px] px-2.5 py-1.5 text-left text-xs transition-colors ${
                   selected
-                    ? 'bg-[var(--accent-soft)] font-medium text-[#9ec2ff]'
-                    : 'text-[var(--text-prose)] hover:bg-[var(--surface-3)] hover:text-[var(--text)]'
+                    ? 'bg-[#1f2f4d] font-medium text-[#9ec2ff]'
+                    : 'text-[var(--text-prose)] hover:bg-[#252833] hover:text-[var(--text)]'
                 }`}
               >
                 <span className="truncate">{opt.label}</span>
@@ -176,14 +177,21 @@ export function Toggle({
 export function CheckerBadge({ type }: { type: string }) {
   const normalized = (type || 'exact').toLowerCase();
   const cls =
-    normalized === 'multi'
+    normalized === 'multi' || normalized === 'multi_valid'
       ? 'checker-multi'
       : normalized === 'yes_no' || normalized === 'yes/no'
         ? 'checker-yesno'
-        : normalized === 'float'
+        : normalized === 'float' || normalized === 'float_tol'
           ? 'checker-float'
           : 'checker-exact';
-  const label = normalized === 'yes_no' ? 'yes/no' : normalized;
+  const label =
+    normalized === 'yes_no'
+      ? 'yes/no'
+      : normalized === 'float_tol'
+        ? 'float'
+        : normalized === 'multi_valid'
+          ? 'multi'
+          : normalized;
   return (
     <span className={`inline-flex items-center rounded-[5px] px-1.5 py-[2px] font-mono text-[10.5px] font-medium leading-4 ${cls}`}>
       {label}
@@ -266,7 +274,7 @@ export function RatingText({ rating, className = '' }: { rating: number; classNa
   return <span className={`font-mono tabular-nums ${color} ${className}`}>{rating}</span>;
 }
 
-export function VerdictBadge({ verdict, compact = false }: { verdict: Verdict; compact?: boolean }) {
+export function VerdictBadge({ verdict, compact = false }: { verdict: Verdict | 'Ran'; compact?: boolean }) {
   let color = 'verdict-neutral';
   let label: string = verdict;
   if (verdict === 'Accepted') color = 'verdict-accepted';
@@ -282,9 +290,17 @@ export function VerdictBadge({ verdict, compact = false }: { verdict: Verdict; c
     color = 'verdict-tle';
     label = compact ? 'TLE' : verdict;
   }
+  if (verdict === 'Runtime Error') {
+    color = 'verdict-wrong';
+    label = compact ? 'RE' : verdict;
+  }
   if (verdict === 'Compilation Error') {
     color = 'verdict-neutral';
     label = compact ? 'CE' : verdict;
+  }
+  if (verdict === 'Ran') {
+    color = 'checker-multi';
+    label = 'Ran';
   }
   return (
     <span className={`inline-flex items-center gap-1 rounded-[5px] px-1.5 py-[2px] text-[10.5px] font-medium leading-4 ${color}`}>

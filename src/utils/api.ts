@@ -163,3 +163,60 @@ export async function fetchSubmissions(
   }
 }
 
+export interface ExecuteResult {
+  ok: boolean;
+  verdict: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Compilation Error' | 'Runtime Error' | 'Ran';
+  reason: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  wallMs: number;
+  cpuMs: number;
+  error?: string;
+}
+
+export async function executeCode(payload: {
+  language: string;
+  source: string;
+  stdin: string;
+  expected?: string | null;
+  checkerType?: string;
+}): Promise<ExecuteResult> {
+  try {
+    const res = await fetch('/api/execute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as Partial<ExecuteResult> & { error?: string };
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        verdict: 'Runtime Error',
+        reason: data.error || `Execution error (${res.status})`,
+        stdout: '',
+        stderr: data.error || `Execution error (${res.status})`,
+        exitCode: 1,
+        wallMs: 0,
+        cpuMs: 0,
+        error: data.error || `Execution error (${res.status})`,
+      };
+    }
+    return data as ExecuteResult;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Network error reaching judge sandbox';
+    return {
+      ok: false,
+      verdict: 'Runtime Error',
+      reason: msg,
+      stdout: '',
+      stderr: msg,
+      exitCode: 1,
+      wallMs: 0,
+      cpuMs: 0,
+      error: msg,
+    };
+  }
+}
+
+
