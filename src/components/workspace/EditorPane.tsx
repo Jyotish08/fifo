@@ -13,10 +13,10 @@ import { Button, Select, Toggle } from '../primitives';
 import { editorTheme } from './editorTheme';
 
 const langs = {
-  'C++20': [cpp, 'cpp'],
-  'Python 3': [python, 'py'],
-  Rust: [rust, 'rs'],
-  'Java 21': [java, 'java'],
+  'C++20': [cpp, 'solution.cpp'],
+  'Python 3': [python, 'solution.py'],
+  Rust: [rust, 'solution.rs'],
+  'Java 21': [java, 'Main.java'],
 } as const;
 
 export default function EditorPane({
@@ -62,7 +62,7 @@ export default function EditorPane({
       <div className="flex h-11 shrink-0 items-center gap-2.5 border-b border-[var(--border)] bg-[var(--surface-0)] px-3.5 text-xs">
         <span className="inline-flex h-7 items-center gap-2 rounded-[5px] border border-[var(--border)] bg-[var(--surface-1)] px-2.5 font-mono text-[11.5px] text-[var(--text-prose)]">
           <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]/80" />
-          solution.{langs[language][1]}
+          {langs[language][1]}
         </span>
 
         <div className="ml-auto flex items-center gap-2.5">

@@ -217,7 +217,9 @@ export default function SubmissionsPage() {
                           {submission.verdict === 'Compilation Error' ? '—' : `${submission.timeMs} ms`}
                         </td>
                         <td className="px-4 text-right font-mono tabular-nums text-[var(--text-secondary)]">
-                          {submission.verdict === 'Compilation Error' ? '—' : `${submission.memoryMb.toFixed(1)} MB`}
+                          {submission.verdict === 'Compilation Error' || submission.memoryMb <= 0
+                            ? '—'
+                            : `${submission.memoryMb.toFixed(1)} MB`}
                         </td>
                       </tr>
                     );
@@ -285,12 +287,19 @@ function SubmissionDrawer({
   const [compilerCopied, setCompilerCopied] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
   const problem = problems.find((entry) => entry.id === submission.problemId);
-  const failed = submission.failedTest;
   const copy = async () => {
     await navigator.clipboard?.writeText(submission.compiler);
     setCompilerCopied(true);
     window.setTimeout(() => setCompilerCopied(false), 1200);
   };
+  const filename =
+    submission.language === 'C++20'
+      ? 'solution.cpp'
+      : submission.language === 'Python 3'
+        ? 'solution.py'
+        : submission.language === 'Rust'
+          ? 'solution.rs'
+          : 'Main.java';
 
   return (
     <aside
@@ -318,17 +327,21 @@ function SubmissionDrawer({
         <span className="text-[var(--text-secondary)]">{submission.language}</span>
         <span className="text-[var(--border-strong)]">|</span>
         <span>
-          Time <b className="font-mono font-medium text-[var(--text)]">{submission.timeMs} ms</b>
+          Wall <b className="font-mono font-medium text-[var(--text)]">{submission.timeMs} ms</b>
         </span>
-        <span className="text-[var(--border-strong)]">|</span>
-        <span>
-          Mem <b className="font-mono font-medium text-[var(--text)]">{submission.memoryMb.toFixed(1)} MB</b>
-        </span>
+        {submission.memoryMb > 0 && (
+          <>
+            <span className="text-[var(--border-strong)]">|</span>
+            <span>
+              Mem <b className="font-mono font-medium text-[var(--text)]">{submission.memoryMb.toFixed(1)} MB</b>
+            </span>
+          </>
+        )}
         <span className="ml-auto">
           <VerdictBadge verdict={submission.verdict} compact />
         </span>
       </div>
-      <div className="px-5 pt-4">
+      <div className="space-y-3 px-5 pt-4">
         <button
           type="button"
           onClick={() => void copy()}
@@ -341,39 +354,32 @@ function SubmissionDrawer({
             <Clipboard size={12} className="ml-2 shrink-0 text-[var(--text-muted)]" />
           )}
         </button>
-        <div className="mt-3 grid grid-cols-7 gap-1.5">
-          {Array.from({ length: 7 }, (_, index) => {
-            const testNumber = index + 1;
-            const didFail = Boolean(failed && testNumber === failed);
-            const pending = submission.verdict !== 'Accepted' && !didFail && testNumber > (failed ?? 0);
-            return (
-              <div
-                key={testNumber}
-                className={`flex min-h-[48px] flex-col justify-center rounded-md border px-1 text-center ${
-                  pending
-                    ? 'border-[var(--border)] bg-[var(--surface-0)] text-[var(--text-muted)]'
-                    : didFail
-                      ? 'border-red-500/25 bg-red-500/10 text-red-300'
-                      : 'border-emerald-500/20 bg-emerald-500/10 text-emerald-300'
-                }`}
-              >
-                <span className="font-mono text-[10px]">#{testNumber}</span>
-                <span className="mt-0.5 text-[9px]">
-                  {pending
-                    ? '—'
-                    : didFail
-                      ? `× ${submission.verdict === 'Wrong Answer' ? 'WA' : submission.verdict === 'Time Limit Exceeded' ? 'TLE' : 'MLE'}`
-                      : `✓ ${testNumber + 3}ms`}
-                </span>
-              </div>
-            );
-          })}
+        {/* Honest summary telemetry — never fabricate per-test timings */}
+        <div className="grid grid-cols-3 gap-2">
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-0)] px-3 py-2">
+            <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Samples</div>
+            <div className="mt-0.5 font-mono text-xs tabular-nums text-[var(--text)]">
+              {submission.testCount > 0 ? submission.testCount : '—'}
+            </div>
+          </div>
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-0)] px-3 py-2">
+            <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Failed case</div>
+            <div className="mt-0.5 font-mono text-xs tabular-nums text-[var(--text)]">
+              {submission.failedTest ? `#${submission.failedTest}` : 'None'}
+            </div>
+          </div>
+          <div className="rounded-md border border-[var(--border)] bg-[var(--surface-0)] px-3 py-2">
+            <div className="text-[10px] uppercase tracking-[0.06em] text-[var(--text-muted)]">Peak wall</div>
+            <div className="mt-0.5 font-mono text-xs tabular-nums text-[var(--text)]">
+              {submission.verdict === 'Compilation Error' ? '—' : `${submission.timeMs} ms`}
+            </div>
+          </div>
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-hidden px-5 pb-3 pt-4">
         <div className="flex h-full flex-col overflow-hidden rounded-lg border border-[var(--border)]">
           <div className="border-b border-[var(--border)] bg-[var(--surface-0)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
-            solution.{submission.language === 'C++20' ? 'cpp' : submission.language === 'Python 3' ? 'py' : submission.language === 'Rust' ? 'rs' : 'java'}
+            {filename}
           </div>
           <CodeViewer code={submission.code} className="min-h-0 flex-1" />
         </div>

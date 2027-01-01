@@ -422,6 +422,22 @@ export default {
           .bind(problemId)
           .first<ProblemRow>();
         if (!row) return json({ error: 'Problem not found' }, 404);
+        const [prevRow, nextRow] = await Promise.all([
+          env.DB.prepare(
+            `SELECT id FROM problems
+             WHERE sort_order < ?1 OR (sort_order = ?1 AND id < ?2)
+             ORDER BY sort_order DESC, id DESC LIMIT 1`,
+          )
+            .bind(row.sort_order, row.id)
+            .first<{ id: string }>(),
+          env.DB.prepare(
+            `SELECT id FROM problems
+             WHERE sort_order > ?1 OR (sort_order = ?1 AND id > ?2)
+             ORDER BY sort_order ASC, id ASC LIMIT 1`,
+          )
+            .bind(row.sort_order, row.id)
+            .first<{ id: string }>(),
+        ]);
         return json({
           id: row.id,
           title: row.title,
@@ -437,6 +453,8 @@ export default {
           memoryLimitMb: row.memory_limit_mb,
           rating: row.rating,
           sourceBatch: row.source_batch,
+          prevId: prevRow?.id ?? null,
+          nextId: nextRow?.id ?? null,
         });
       }
 

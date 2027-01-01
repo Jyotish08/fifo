@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Check, ChevronLeft, ChevronRight, Search, X } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Search, X } from 'lucide-react';
 import { problems as fallbackProblems } from '../data/seed';
 import { useAppStore } from '../store/useAppStore';
 import { Button, CheckerBadge, Select, StatusIcon, Toggle } from '../components/primitives';
@@ -70,6 +70,7 @@ export default function ProblemsetPage() {
   const showContext = searchParams.get('setting') === '1';
 
   const [queryInput, setQueryInput] = useState(query);
+  const [pageInput, setPageInput] = useState(String(page));
   const [remoteItems, setRemoteItems] = useState<RemoteProblemSummary[] | null>(null);
   const [remoteTotal, setRemoteTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -90,6 +91,11 @@ export default function ProblemsetPage() {
   useEffect(() => {
     setQueryInput(query);
   }, [query]);
+
+  // Sync URL page back to jump input
+  useEffect(() => {
+    setPageInput(String(page));
+  }, [page]);
 
   // Debounce search input -> URL params
   useEffect(() => {
@@ -353,7 +359,16 @@ export default function ProblemsetPage() {
                 </>
               )}
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                size="sm"
+                className="h-7 w-7 px-0 text-[11.5px]"
+                disabled={loading || page <= 1}
+                onClick={() => updateParams({ page: '1' })}
+                aria-label="First page"
+              >
+                <ChevronsLeft size={12} />
+              </Button>
               <Button
                 size="sm"
                 className="h-7 px-2 text-[11.5px]"
@@ -363,9 +378,47 @@ export default function ProblemsetPage() {
               >
                 Prev
               </Button>
-              <span className="min-w-[64px] text-center font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">
-                {loading ? '—' : `${page} / ${totalPages}`}
-              </span>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = Number.parseInt(pageInput, 10);
+                  if (!Number.isFinite(parsed)) {
+                    setPageInput(String(page));
+                    return;
+                  }
+                  const clamped = Math.min(totalPages, Math.max(1, parsed));
+                  setPageInput(String(clamped));
+                  if (clamped !== page) {
+                    updateParams({ page: String(clamped) });
+                  }
+                }}
+                className="flex items-center gap-1.5 px-1 font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]"
+              >
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Jump to page"
+                  value={loading ? '' : pageInput}
+                  disabled={loading}
+                  onChange={(e) => setPageInput(e.target.value.replace(/[^\d]/g, ''))}
+                  onBlur={() => {
+                    const parsed = Number.parseInt(pageInput, 10);
+                    if (!Number.isFinite(parsed)) {
+                      setPageInput(String(page));
+                      return;
+                    }
+                    const clamped = Math.min(totalPages, Math.max(1, parsed));
+                    setPageInput(String(clamped));
+                    if (clamped !== page) {
+                      updateParams({ page: String(clamped) });
+                    }
+                  }}
+                  placeholder={loading ? '—' : String(page)}
+                  className="h-7 w-11 rounded-md border border-[var(--border)] bg-[var(--surface-1)] px-1.5 text-center font-mono text-[11.5px] tabular-nums text-[var(--text)] outline-none transition focus:border-[var(--accent)] disabled:opacity-50"
+                />
+                <span className="text-[var(--text-muted)]">/</span>
+                <span className="min-w-[26px] text-left">{loading ? '—' : totalPages}</span>
+              </form>
               <Button
                 size="sm"
                 className="h-7 px-2 text-[11.5px]"
@@ -373,6 +426,15 @@ export default function ProblemsetPage() {
                 onClick={() => updateParams({ page: String(Math.min(totalPages, page + 1)) })}
               >
                 Next <ChevronRight size={12} />
+              </Button>
+              <Button
+                size="sm"
+                className="h-7 w-7 px-0 text-[11.5px]"
+                disabled={loading || page >= totalPages}
+                onClick={() => updateParams({ page: String(totalPages) })}
+                aria-label="Last page"
+              >
+                <ChevronsRight size={12} />
               </Button>
             </div>
           </div>

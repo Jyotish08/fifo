@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, CornerDownLeft, Search, Terminal } from 'lucide-react';
-import { contests } from '../data/seed';
 import { useAppStore } from '../store/useAppStore';
 import { fetchProblems, type RemoteProblemSummary } from '../utils/api';
 
@@ -87,23 +86,13 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       route: `/problems/${encodeURIComponent(problem.id)}`,
       icon: '◇',
     }));
-    const contestItems = contests
-      .filter((contest) => !needle || `${contest.id} ${contest.title}`.toLowerCase().includes(needle))
-      .slice(0, 2)
-      .map((contest) => ({
-        id: `c-${contest.id}`,
-        title: contest.title,
-        detail: `${contest.status.toUpperCase()} · ${contest.duration}`,
-        route: `/contests/${contest.id}/standings`,
-        icon: '◉',
-      }));
     const routes: PaletteItem[] = [
       { id: 'route-problems', title: 'Problemset', detail: '/problems', route: '/problems', icon: '⌕' },
       { id: 'route-contests', title: 'Contests', detail: '/contests', route: '/contests', icon: '◷' },
       { id: 'route-submissions', title: 'Submissions', detail: '/submissions', route: '/submissions', icon: '↗' },
       { id: 'route-profile', title: 'Profile', detail: '/u/user_0x', route: '/u/user_0x', icon: '◎' },
     ].filter((item) => !needle || `${item.title} ${item.detail}`.toLowerCase().includes(needle));
-    return [...problemItems, ...contestItems, ...routes].slice(0, 11);
+    return [...problemItems, ...routes].slice(0, 11);
   }, [query, navigate, submissions, toggleVim, remoteProblems]);
 
   const choose = (item: PaletteItem) => {

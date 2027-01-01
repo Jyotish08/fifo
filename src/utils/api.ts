@@ -111,6 +111,8 @@ export interface RemoteProblemDetail extends RemoteProblemSummary {
   outputFormat: string;
   constraints: string;
   samples: Array<{ input: string; output: string; note?: string }>;
+  prevId?: string | null;
+  nextId?: string | null;
 }
 
 export async function fetchProblems(params: {

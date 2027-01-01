@@ -1,7 +1,7 @@
-import { useMemo, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { ChevronDown, Clock3, Play, Search, Send, ArrowLeft } from 'lucide-react';
-import { contests, problems } from '../data/seed';
+import { ChevronDown, ChevronLeft, ChevronRight, Clock3, Play, Search, Send } from 'lucide-react';
+import { problems } from '../data/seed';
 import { useAppStore, type VerdictMode } from '../store/useAppStore';
 import { Avatar, Button, CheckerBadge, Logo, RatingText, Select, Toggle } from './primitives';
 import { CommandPalette } from './CommandPalette';
@@ -14,32 +14,6 @@ export interface OutletContextValue {
 }
 
 const dispatchAction = (name: string) => window.dispatchEvent(new CustomEvent(`codebase:${name}`));
-
-function storedDeadline(contestId: string) {
-  const key = `codebase-clock-${contestId}`;
-  const fresh = Date.now() + 6_138_000;
-  try {
-    const saved = Number(localStorage.getItem(key));
-    if (saved) return saved;
-    localStorage.setItem(key, String(fresh));
-  } catch {
-    /* storage unavailable */
-  }
-  return fresh;
-}
-
-function useCountdown(deadline: number) {
-  const [seconds, setSeconds] = useState(() => Math.max(0, Math.floor((deadline - Date.now()) / 1000)));
-  useEffect(() => {
-    const update = () => setSeconds(Math.max(0, Math.floor((deadline - Date.now()) / 1000)));
-    update();
-    const interval = window.setInterval(update, 1000);
-    return () => window.clearInterval(interval);
-  }, [deadline]);
-  return `${String(Math.floor(seconds / 3600)).padStart(2, '0')}:${String(
-    Math.floor((seconds % 3600) / 60),
-  ).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-}
 
 function SearchTrigger({ onOpen, workspace = false }: { onOpen: () => void; workspace?: boolean }) {
   return (
@@ -73,7 +47,7 @@ function StandardHeader({ onOpen }: { onOpen: () => void }) {
   const navigate = useNavigate();
   const routes = [
     { label: 'Problems', to: '/problems', active: location.pathname.startsWith('/problems') },
-    { label: 'Contests', to: '/contests', active: location.pathname === '/contests' },
+    { label: 'Contests', to: '/contests', active: location.pathname.startsWith('/contests') },
     { label: 'Submissions', to: '/submissions', active: location.pathname.startsWith('/submissions') },
     { label: 'Profile', to: '/u/user_0x', active: location.pathname.startsWith('/u/') },
   ];
@@ -137,6 +111,8 @@ function WorkspaceHeader({
     title: string;
     outputType?: string;
     rating?: number;
+    prevId?: string | null;
+    nextId?: string | null;
   } | null>(null);
 
   useEffect(() => {
@@ -153,6 +129,8 @@ function WorkspaceHeader({
           title: detail.title,
           outputType: detail.outputType,
           rating: detail.rating,
+          prevId: detail.prevId ?? null,
+          nextId: detail.nextId ?? null,
         });
       } else {
         setRemoteMeta(null);
@@ -165,6 +143,13 @@ function WorkspaceHeader({
 
   const problemTitle = seedMatch?.title ?? remoteMeta?.title ?? '';
   const problemRating = seedMatch?.rating ?? remoteMeta?.rating ?? 0;
+  const seedIndex = seedMatch ? problems.findIndex((entry) => entry.id === seedMatch.id) : -1;
+  const prevProblemId = seedMatch
+    ? (seedIndex > 0 ? problems[seedIndex - 1].id : null)
+    : (remoteMeta?.prevId ?? null);
+  const nextProblemId = seedMatch
+    ? (seedIndex >= 0 && seedIndex < problems.length - 1 ? problems[seedIndex + 1].id : null)
+    : (remoteMeta?.nextId ?? null);
   const [remaining, setRemaining] = useState(18 * 60 + 42);
   const [timerOpen, setTimerOpen] = useState(false);
   const [timerPaused, setTimerPaused] = useState(false);
@@ -195,6 +180,40 @@ function WorkspaceHeader({
         <Link to="/problems" className="shrink-0 text-[var(--text-muted)] transition hover:text-[var(--text)]">
           Problems
         </Link>
+        <div className="hidden shrink-0 items-center gap-0.5 sm:flex">
+          {prevProblemId ? (
+            <Link
+              to={`/problems/${encodeURIComponent(prevProblemId)}`}
+              className="flex h-6 w-6 items-center justify-center rounded border border-[var(--border)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              aria-label={`Previous problem ${prevProblemId}`}
+            >
+              <ChevronLeft size={13} />
+            </Link>
+          ) : (
+            <span
+              className="flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] text-[var(--text-muted)]/40"
+              aria-disabled="true"
+            >
+              <ChevronLeft size={13} />
+            </span>
+          )}
+          {nextProblemId ? (
+            <Link
+              to={`/problems/${encodeURIComponent(nextProblemId)}`}
+              className="flex h-6 w-6 items-center justify-center rounded border border-[var(--border)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+              aria-label={`Next problem ${nextProblemId}`}
+            >
+              <ChevronRight size={13} />
+            </Link>
+          ) : (
+            <span
+              className="flex h-6 w-6 items-center justify-center rounded border border-[var(--border-subtle)] text-[var(--text-muted)]/40"
+              aria-disabled="true"
+            >
+              <ChevronRight size={13} />
+            </span>
+          )}
+        </div>
         <span className="text-[var(--text-muted)]/60">/</span>
         <span className="truncate font-medium text-[var(--text)]">
           <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">{id}</span>
@@ -331,129 +350,6 @@ function WorkspaceHeader({
   );
 }
 
-function ContestHeader({ onOpen }: { onOpen: () => void }) {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const user = useAppStore((s) => s.user);
-  const contestId = location.pathname.match(/^\/contests\/([^/]+)/)?.[1] ?? '942';
-  const contest = contests.find((entry) => entry.id === contestId) ?? contests[0];
-  const activeContest = useAppStore((state) => state.activeContest);
-  const clearContest = useAppStore((state) => state.clearContest);
-  const fallbackDeadline = useMemo(() => storedDeadline(contestId), [contestId]);
-  const countdown = useCountdown(activeContest?.id === contestId ? activeContest.endAt : fallbackDeadline);
-  const path = location.pathname;
-  const inWorkspace = path.includes('/problems/');
-  const currentTab = path.includes('/standings')
-    ? 'Standings'
-    : path.includes('/hacks')
-      ? 'Hacks'
-      : path.includes('/submissions')
-        ? 'Submissions'
-        : path.includes('/problems')
-          ? 'Problems'
-          : 'Dashboard';
-  const tabs = [
-    { name: 'Dashboard', suffix: '' },
-    { name: 'Problems', suffix: '/problems' },
-    { name: 'Standings', suffix: '/standings' },
-    { name: 'Hacks', suffix: '/hacks' },
-    { name: 'Submissions', suffix: '/submissions' },
-  ];
-  const label =
-    activeContest?.id === contestId
-      ? activeContest.virtual
-        ? 'VIRTUAL'
-        : 'LIVE'
-      : contest.status === 'live'
-        ? 'LIVE'
-        : contest.status === 'upcoming'
-          ? 'UPCOMING'
-          : 'PAST';
-
-  return (
-    <header className="contest-header sticky top-0 z-40 flex h-12 items-center gap-3 border-b border-[var(--border)] bg-[var(--surface-0)]/95 px-4 backdrop-blur-md">
-      <button
-        type="button"
-        onClick={() => {
-          clearContest();
-          navigate('/contests');
-        }}
-        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs text-[var(--text-secondary)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
-      >
-        <ArrowLeft size={13} /> Exit
-      </button>
-      <span className="h-4 w-px bg-[var(--border)]" />
-      <Link to={`/contests/${contestId}/standings`} className="hidden shrink-0 items-center sm:flex">
-        <Logo />
-      </Link>
-      <div className="mx-auto hidden shrink-0 flex-col items-center leading-tight md:flex">
-        <span className="inline-flex items-center gap-2 text-[12.5px] font-semibold text-[var(--text)]">
-          Round #{contestId}
-          <span
-            className={`inline-flex items-center gap-1 text-[10px] font-medium ${
-              label === 'LIVE'
-                ? 'text-red-400'
-                : label === 'VIRTUAL'
-                  ? 'text-[var(--accent)]'
-                  : 'text-[var(--text-muted)]'
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                label === 'LIVE'
-                  ? 'bg-red-400'
-                  : label === 'VIRTUAL'
-                    ? 'bg-[var(--accent)]'
-                    : 'bg-[var(--text-muted)]'
-              }`}
-            />
-            {label}
-          </span>
-        </span>
-        <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
-          {label === 'UPCOMING' ? 'Starts tomorrow' : `${countdown} left`}
-        </span>
-      </div>
-      <nav className="contest-nav flex min-w-0 items-center gap-1 overflow-x-auto" aria-label="Contest navigation">
-        {tabs.map((tab) => (
-          <Link
-            key={tab.name}
-            to={`/contests/${contestId}${tab.suffix}`}
-            className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-[12px] font-medium transition-colors ${
-              currentTab === tab.name
-                ? 'bg-[var(--surface-2)] text-[var(--text)]'
-                : 'text-[var(--text-muted)] hover:bg-[var(--surface-1)] hover:text-[var(--text-prose)]'
-            }`}
-          >
-            {tab.name}
-          </Link>
-        ))}
-      </nav>
-      {inWorkspace && (
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button size="sm" onClick={() => dispatchAction('run')} icon={<Play size={11} />}>Run</Button>
-          <Button size="sm" variant="primary" onClick={() => dispatchAction('submit')} icon={<Send size={11} />}>Submit</Button>
-        </div>
-      )}
-      <button
-        type="button"
-        onClick={onOpen}
-        className="hidden h-8 w-8 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)] xl:inline-flex"
-        aria-label="Search"
-      >
-        <Search size={13} />
-      </button>
-      <Link
-        to="/u/user_0x"
-        className="flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--border)] bg-[var(--surface-2)] px-1.5 py-1 text-[11px] text-[var(--text-prose)] transition hover:bg-[var(--surface-3)]"
-      >
-        <Avatar size="xs" src={user?.picture} name={user?.name} />
-        <span className="font-mono tabular-nums text-[#7eb2ff]">{user ? user.name.split(/\s+/)[0] : 'Profile'}</span>
-      </Link>
-    </header>
-  );
-}
-
 function AppShell({
   onOpenPalette,
   focusMode,
@@ -464,9 +360,7 @@ function AppShell({
   setFocusMode: (enabled: boolean) => void;
 }) {
   const { pathname } = useLocation();
-  const isContest = pathname.startsWith('/contests/') && pathname !== '/contests';
-  const isWorkspace = !isContest && /^\/problems\/[^/]+$/.test(pathname);
-  if (isContest) return <ContestHeader onOpen={onOpenPalette} />;
+  const isWorkspace = /^\/problems\/[^/]+$/.test(pathname);
   if (isWorkspace) return <WorkspaceHeader onOpen={onOpenPalette} focusMode={focusMode} setFocusMode={setFocusMode} />;
   return <StandardHeader onOpen={onOpenPalette} />;
 }

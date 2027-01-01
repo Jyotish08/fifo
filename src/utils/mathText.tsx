@@ -47,14 +47,14 @@ const INLINE_TOKEN_RE = new RegExp(
     // 1. Explicit display/inline LaTeX
     `\\$\\$[\\s\\S]+?\\$\\$`,
     `\\$[^$\\n]+?\\$`,
-    // 2. Explicit inline code
+    // 2. Explicit Markdown bold (**text**) and inline code
+    `\\*\\*[^*\\n]+\\*\\*`,
     '`[^`\\n]+`',
     // 3. Multi-letter snake_case identifiers / array assignments (e.g. new_a[i_2] = old_a[i_1])
     `\\b[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?(?:\\s*=\\s*[a-z]{2,}_[a-z0-9_]+(?:\\[[^\\]]+\\])?)?`,
     // 4. Braced math sets containing subscripts or commas (e.g. {x_i, y_i})
     `\\{${ATOM}(?:\\s*,\\s*${ATOM})+\\}`,
-    // 5. Full equations / polynomials / inequality chains (handles: h(x) = A*x^2 + B*x + C,
-    //    -10^5 <= A, B, C <= 10^5, B^2 - 4*A*C < 0, a_1 <= a_2 <= ... <= a_n, 1 <= i_j <= n)
+    // 5. Full equations / polynomials / inequality chains
     `(?<![a-zA-Z0-9_])${TERM}(?:\\s*,\\s*${TERM})*(?:\\s+${OP}\\s+(?:${TERM}|\\.\\.\\.)(?:\\s*,\\s*${TERM})*)+(?![a-zA-Z0-9_])`,
     // 6. Tight polynomial/product terms without surrounding '=' (e.g. A*x^2, 4*A*C, 2*q)
     `(?<![a-zA-Z0-9_])${ATOM}(?:\\s*\\*\\s*${ATOM})+(?![a-zA-Z0-9_])`,
@@ -78,9 +78,7 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
     const token = match[0];
     const start = match.index ?? 0;
 
-    // Guard against matching a lone English word with a hyphen
     if (/^[a-zA-Z]+-[a-zA-Z]+$/.test(token)) continue;
-    // Guard against matching "- 4" style prose words or standalone comma chains that aren't comparisons
     if (/^-\d+$/.test(token) && start > 0 && /[a-zA-Z]/.test(segment[start - 1])) continue;
 
     if (start > last) {
@@ -102,6 +100,12 @@ function renderAsciiInline(segment: string, keyPrefix: string): ReactNode[] {
           key={`${keyPrefix}-m-${start}`}
           dangerouslySetInnerHTML={{ __html: renderKatex(latex, false) }}
         />,
+      );
+    } else if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      out.push(
+        <strong key={`${keyPrefix}-b-${start}`} className="font-semibold text-[var(--text)]">
+          {renderAsciiInline(token.slice(2, -2), `${keyPrefix}-bi-${start}`)}
+        </strong>,
       );
     } else if (token.startsWith('`') && token.endsWith('`')) {
       out.push(<code key={`${keyPrefix}-c-${start}`}>{token.slice(1, -1)}</code>);
@@ -141,9 +145,12 @@ export function MathInline({ text }: { text: string }) {
   return <>{renderAsciiInline(text, 'mi')}</>;
 }
 
+const MARKDOWN_HEADING_LINE = /^(?:\*\*([^*\n]{1,40})\*\*:?|#{1,4}\s+(.+))$/;
+
 /**
  * Renders multi-paragraph competitive programming statements with proper:
  * - paragraph spacing and centered equation lines (e.g. h(x) = A*x^2 + B*x + C)
+ * - Markdown headings (**Input**, **Output**, **Constraints**, ### ...) and inline **bold**
  * - semantic bullet lists (lines starting with "- " or "* ")
  * - KaTeX math for both LaTeX ($...$, $$...$$) and ASCII (-10^5 <= A, B, C <= 10^5, 10^-5, B^2 - 4*A*C < 0)
  * - crisp inline code spans for multi-letter snake_case identifiers and assignments
@@ -186,21 +193,27 @@ export function MathProse({ text }: { text: string }) {
         }
 
         const lines = block.split('\n');
-        const listStartIdx = lines.findIndex((l) => /^\s*[-*]\s+/.test(l));
+        const headingMatch = lines[0]?.trim().match(MARKDOWN_HEADING_LINE);
+        const headingText = headingMatch ? (headingMatch[1] || headingMatch[2]).trim() : null;
+        const bodyLines = headingText ? lines.slice(1) : lines;
+
+        const listStartIdx = bodyLines.findIndex((l) => /^\s*[-*]\s+/.test(l));
 
         if (listStartIdx === -1) {
+          const bodyText = bodyLines.join(' ').trim();
           return (
-            <p key={`b-${bIdx}`}>
-              {renderAsciiInline(lines.join(' '), `p-${bIdx}`)}
-            </p>
+            <div key={`b-${bIdx}`}>
+              {headingText && <h3>{headingText}</h3>}
+              {bodyText && <p>{renderAsciiInline(bodyText, `p-${bIdx}`)}</p>}
+            </div>
           );
         }
 
-        const intro = lines.slice(0, listStartIdx).join(' ').trim();
+        const intro = bodyLines.slice(0, listStartIdx).join(' ').trim();
         const items: string[] = [];
         const outroLines: string[] = [];
         let inList = true;
-        for (const line of lines.slice(listStartIdx)) {
+        for (const line of bodyLines.slice(listStartIdx)) {
           if (inList && /^\s*[-*]\s+/.test(line)) {
             items.push(line.replace(/^\s*[-*]\s+/, '').trim());
           } else if (inList && line.trim() && items.length > 0 && !/^\s*[A-Z]/.test(line)) {
@@ -213,6 +226,7 @@ export function MathProse({ text }: { text: string }) {
 
         return (
           <div key={`b-${bIdx}`}>
+            {headingText && <h3>{headingText}</h3>}
             {intro && <p>{renderAsciiInline(intro, `pi-${bIdx}`)}</p>}
             {items.length > 0 && (
               <ul>
