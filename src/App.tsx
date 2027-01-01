@@ -10,6 +10,10 @@ import ProblemsetPage from './pages/ProblemsetPage';
 import SubmissionsPage from './pages/SubmissionsPage';
 import WorkspacePage from './pages/WorkspacePage';
 import { useAppStore } from './store/useAppStore';
+import {
+  WORKSPACE_CONTEST_PROBLEM_ROUTE,
+  WORKSPACE_PROBLEM_ROUTE,
+} from './utils/workspaceRoute';
 
 function NotFoundPage() {
   const navigate = useNavigate();
@@ -29,9 +33,9 @@ export default function App() {
         <Route element={<AppLayout />}>
           <Route index element={<Navigate to="/problems" replace />} />
           <Route path="/problems" element={<ProblemsetPage />} />
-          <Route path="/problems/:problemId" element={<WorkspacePage />} />
+          <Route path={WORKSPACE_PROBLEM_ROUTE} element={<WorkspacePage />} />
           <Route path="/contests" element={<ContestsPage />} />
-          <Route path="/contests/:contestId/problems/:problemId" element={<WorkspacePage />} />
+          <Route path={WORKSPACE_CONTEST_PROBLEM_ROUTE} element={<WorkspacePage />} />
           <Route path="/contests/:contestId/*" element={<ContestPage />} />
           <Route path="/submissions" element={<SubmissionsPage />} />
           <Route path="/u/:handle" element={<ProfilePage />} />
