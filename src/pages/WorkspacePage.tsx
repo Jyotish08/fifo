@@ -15,7 +15,6 @@ import {
   ThumbsUp,
   X,
 } from 'lucide-react';
-import { problems } from '../data/seed';
 import { detectMultiTest, getStarterTemplate } from '../data/templates';
 import EditorPane from '../components/workspace/EditorPane';
 import SplitHandle from '../components/workspace/SplitHandle';
@@ -27,8 +26,8 @@ import {
   type WorkspaceExecutionState,
 } from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
-import type { OutletContextValue } from '../components/AppShell';
-import { executeCode, fetchProblemDetail } from '../utils/api';
+import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
+import { executeCode } from '../utils/api';
 import { ConstraintsList, MathProse } from '../utils/mathText';
 
 type WorkspaceTab = 'Statement' | 'Editorial' | 'Submissions' | 'Discuss / Hacks';
@@ -48,7 +47,7 @@ type RunResult = {
   outcomes?: WorkspaceCaseOutcome[];
 };
 type CustomCase = { id: string; label: string; input: string };
-type ExtendedProblem = Problem & { timeLimitMs?: number; memoryLimitMb?: number; outputType?: string };
+type ExtendedProblem = WorkspaceProblem;
 
 const compilerFor: Record<Language, string> = {
   'C++20': 'g++ -O2 -std=c++20',
@@ -103,54 +102,24 @@ function SampleBlock({ title, value, onLoad }: { title: string; value: string; o
 
 export default function WorkspacePage() {
   const { problemId = 'FIFO-0001' } = useParams();
-  const seedMatch = problems.find((entry) => entry.id === problemId);
-  const [remoteProblem, setRemoteProblem] = useState<ExtendedProblem | null>(null);
-  const [loadingProblem, setLoadingProblem] = useState(!seedMatch);
+  const {
+    focusMode,
+    contestId: layoutContestId,
+    problem: activeProblem,
+    remoteProblem,
+    problemLoading,
+    problemError,
+  } = useOutletContext<OutletContextValue>();
 
-  useEffect(() => {
-    let active = true;
-    setLoadingProblem(!seedMatch);
-    void fetchProblemDetail(problemId).then((detail) => {
-      if (!active) return;
-      if (detail) {
-        setRemoteProblem({
-          id: detail.id,
-          title: detail.title,
-          rating: detail.rating || 0,
-          acRate: 0,
-          solves: detail.sourceBatch || 'FIFO',
-          tags: detail.tags,
-          ioMode: 'Standard',
-          statement: detail.statement,
-          input: detail.inputFormat,
-          output: detail.outputFormat,
-          constraints: detail.constraints,
-          samples: detail.samples.length ? detail.samples : [],
-          hints: [],
-          threads: [],
-          timeLimitMs: detail.timeLimitMs,
-          memoryLimitMb: detail.memoryLimitMb,
-          outputType: detail.outputType,
-        });
-      } else {
-        setRemoteProblem(null);
-      }
-      setLoadingProblem(false);
-    });
-    return () => {
-      active = false;
-    };
-  }, [problemId, seedMatch]);
-
-  const problem: ExtendedProblem = remoteProblem ?? seedMatch ?? {
+  const problem: ExtendedProblem = activeProblem ?? {
     id: problemId,
-    title: loadingProblem ? '' : problemId,
+    title: problemLoading ? '' : problemId,
     rating: 0,
     acRate: 0,
     solves: 'FIFO',
     tags: [],
     ioMode: 'Standard',
-    statement: loadingProblem ? '' : 'Problem not found in catalog.',
+    statement: problemLoading ? '' : problemError || 'Problem not found in catalog.',
     input: '',
     output: '',
     constraints: '',
@@ -166,7 +135,6 @@ export default function WorkspacePage() {
 
   const location = useLocation();
   const navigate = useNavigate();
-  const { focusMode } = useOutletContext<OutletContextValue>();
   const user = useAppStore((state) => state.user);
   const submissions = useAppStore((state) => state.submissions);
   const activeContest = useAppStore((state) => state.activeContest);
@@ -182,7 +150,7 @@ export default function WorkspacePage() {
   const executionIdRef = useRef(0);
   // Always honor the user's sticky global language preference across problems
   const language = preferences.defaultLanguage;
-  const contestId = location.pathname.match(/^\/contests\/([^/]+)/)?.[1];
+  const contestId = layoutContestId ?? undefined;
   const strictMode = contestId
     ? activeContest?.id === contestId
       ? activeContest.strict
@@ -472,7 +440,7 @@ export default function WorkspacePage() {
         {!focusMode && (
           <LeftWorkspacePane
             problem={problem}
-            loading={loadingProblem && !remoteProblem && !seedMatch}
+            loading={problemLoading && !activeProblem}
             width={leftWidth}
             activeTab={activeTab}
             setActiveTab={setActiveTab}
