@@ -122,12 +122,64 @@ function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: str
   return { pass: false, reason: 'output mismatch' };
 }
 
-function json(data: unknown, status = 200): Response {
+export const CATALOG_CACHE_CONTROL = 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400';
+
+interface CloudflareCacheStorage {
+  default?: Cache;
+}
+
+function getEdgeCache(): Cache | null {
+  const storage = (globalThis as unknown as { caches?: CloudflareCacheStorage }).caches;
+  return storage?.default ?? null;
+}
+
+export function normalizeProblemsQuery(searchParams: URLSearchParams): {
+  q: string;
+  style: string;
+  outputType: string;
+  page: number;
+  limit: number;
+} {
+  const q = (searchParams.get('q') ?? '').trim();
+  const rawStyle = (searchParams.get('style') ?? '').trim();
+  const style = rawStyle && rawStyle !== 'All' ? rawStyle : '';
+  const rawOutputType = (searchParams.get('outputType') ?? '').trim();
+  let outputType = '';
+  if (rawOutputType && rawOutputType !== 'All') {
+    if (rawOutputType === 'float' || rawOutputType === 'float_tol') {
+      outputType = 'float';
+    } else if (rawOutputType === 'multi' || rawOutputType === 'multi_valid') {
+      outputType = 'multi';
+    } else {
+      outputType = rawOutputType;
+    }
+  }
+  const page = Math.max(1, Number.parseInt(searchParams.get('page') ?? '1', 10) || 1);
+  const limit = Math.min(100, Math.max(1, Number.parseInt(searchParams.get('limit') ?? '50', 10) || 50));
+  return { q, style, outputType, page, limit };
+}
+
+export function buildProblemsCacheKeyUrl(url: URL): string {
+  const { q, style, outputType, page, limit } = normalizeProblemsQuery(url.searchParams);
+  const canonical = new URL('/api/problems', url.origin);
+  if (q) canonical.searchParams.set('q', q);
+  if (style) canonical.searchParams.set('style', style);
+  if (outputType) canonical.searchParams.set('outputType', outputType);
+  canonical.searchParams.set('page', String(page));
+  canonical.searchParams.set('limit', String(limit));
+  return canonical.toString();
+}
+
+export function buildProblemDetailCacheKeyUrl(origin: string, problemId: string): string {
+  return new URL(`/api/problems/${encodeURIComponent(problemId.trim())}`, origin).toString();
+}
+
+function json(data: unknown, status = 200, cacheControl = 'no-store'): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
+      'Cache-Control': cacheControl,
     },
   });
 }
@@ -149,7 +201,7 @@ function safeJsonParse<T>(value: string | null, fallback: T): T {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -350,12 +402,14 @@ export default {
       }
 
       if (pathname === '/api/problems' && request.method === 'GET') {
-        const q = (url.searchParams.get('q') ?? '').trim();
-        const style = (url.searchParams.get('style') ?? '').trim();
-        const outputType = (url.searchParams.get('outputType') ?? '').trim();
-        const page = Math.max(1, Number.parseInt(url.searchParams.get('page') ?? '1', 10) || 1);
-        const limit = Math.min(100, Math.max(1, Number.parseInt(url.searchParams.get('limit') ?? '50', 10) || 50));
+        const { q, style, outputType, page, limit } = normalizeProblemsQuery(url.searchParams);
         const offset = (page - 1) * limit;
+        const edgeCache = getEdgeCache();
+        const cacheKey = edgeCache ? new Request(buildProblemsCacheKeyUrl(url), { method: 'GET' }) : null;
+        if (edgeCache && cacheKey) {
+          const cached = await edgeCache.match(cacheKey);
+          if (cached) return cached;
+        }
 
         const clauses: string[] = [];
         const params: unknown[] = [];
@@ -363,14 +417,14 @@ export default {
           clauses.push(`(id LIKE ?${params.length + 1} OR title LIKE ?${params.length + 1} OR tags_json LIKE ?${params.length + 1})`);
           params.push(`%${q}%`);
         }
-        if (style && style !== 'All') {
+        if (style) {
           clauses.push(`asking_style = ?${params.length + 1}`);
           params.push(style);
         }
-        if (outputType && outputType !== 'All') {
-          if (outputType === 'float' || outputType === 'float_tol') {
+        if (outputType) {
+          if (outputType === 'float') {
             clauses.push(`output_type IN ('float', 'float_tol')`);
-          } else if (outputType === 'multi' || outputType === 'multi_valid') {
+          } else if (outputType === 'multi') {
             clauses.push(`output_type IN ('multi', 'multi_valid')`);
           } else {
             clauses.push(`output_type = ?${params.length + 1}`);
@@ -405,13 +459,30 @@ export default {
           sourceBatch: row.source_batch,
         }));
 
-        return json({ items, total: totalRow?.cnt ?? 0, page, limit });
+        const response = json({ items, total: totalRow?.cnt ?? 0, page, limit }, 200, CATALOG_CACHE_CONTROL);
+        if (edgeCache && cacheKey) {
+          const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+          if (ctx?.waitUntil) {
+            ctx.waitUntil(putPromise);
+          } else {
+            await putPromise;
+          }
+        }
+        return response;
       }
 
       if (pathname.startsWith('/api/problems/') && request.method === 'GET') {
         const problemId = decodeURIComponent(pathname.slice('/api/problems/'.length)).trim();
         if (!problemId || problemId.length > 80) {
           return json({ error: 'Invalid problem ID' }, 400);
+        }
+        const edgeCache = getEdgeCache();
+        const cacheKey = edgeCache
+          ? new Request(buildProblemDetailCacheKeyUrl(url.origin, problemId), { method: 'GET' })
+          : null;
+        if (edgeCache && cacheKey) {
+          const cached = await edgeCache.match(cacheKey);
+          if (cached) return cached;
         }
         const row = await env.DB.prepare(
           `SELECT id, title, statement, input_format, output_format, constraints,
@@ -438,24 +509,37 @@ export default {
             .bind(row.sort_order, row.id)
             .first<{ id: string }>(),
         ]);
-        return json({
-          id: row.id,
-          title: row.title,
-          statement: row.statement,
-          inputFormat: row.input_format,
-          outputFormat: row.output_format,
-          constraints: row.constraints,
-          samples: safeJsonParse<Array<{ input: string; output: string; note?: string }>>(row.samples_json, []),
-          tags: safeJsonParse<string[]>(row.tags_json, []),
-          askingStyle: row.asking_style,
-          outputType: row.output_type,
-          timeLimitMs: row.time_limit_ms,
-          memoryLimitMb: row.memory_limit_mb,
-          rating: row.rating,
-          sourceBatch: row.source_batch,
-          prevId: prevRow?.id ?? null,
-          nextId: nextRow?.id ?? null,
-        });
+        const response = json(
+          {
+            id: row.id,
+            title: row.title,
+            statement: row.statement,
+            inputFormat: row.input_format,
+            outputFormat: row.output_format,
+            constraints: row.constraints,
+            samples: safeJsonParse<Array<{ input: string; output: string; note?: string }>>(row.samples_json, []),
+            tags: safeJsonParse<string[]>(row.tags_json, []),
+            askingStyle: row.asking_style,
+            outputType: row.output_type,
+            timeLimitMs: row.time_limit_ms,
+            memoryLimitMb: row.memory_limit_mb,
+            rating: row.rating,
+            sourceBatch: row.source_batch,
+            prevId: prevRow?.id ?? null,
+            nextId: nextRow?.id ?? null,
+          },
+          200,
+          CATALOG_CACHE_CONTROL,
+        );
+        if (edgeCache && cacheKey) {
+          const putPromise = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+          if (ctx?.waitUntil) {
+            ctx.waitUntil(putPromise);
+          } else {
+            await putPromise;
+          }
+        }
+        return response;
       }
 
       if (pathname === '/api/users/sync' && request.method === 'POST') {
