@@ -115,19 +115,33 @@ export interface RemoteProblemDetail extends RemoteProblemSummary {
   nextId?: string | null;
 }
 
-export async function fetchProblems(params: {
-  q?: string;
-  outputType?: string;
-  page?: number;
-  limit?: number;
-}): Promise<{ items: RemoteProblemSummary[]; total: number; page: number; limit: number } | null> {
+export function isAbortError(error: unknown): boolean {
+  return Boolean(
+    error &&
+    typeof error === 'object' &&
+    'name' in error &&
+    (error as { name?: unknown }).name === 'AbortError',
+  );
+}
+
+export async function fetchProblems(
+  params: {
+    q?: string;
+    outputType?: string;
+    page?: number;
+    limit?: number;
+  },
+  options?: { signal?: AbortSignal },
+): Promise<{ items: RemoteProblemSummary[]; total: number; page: number; limit: number } | null> {
   try {
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
     if (params.outputType && params.outputType !== 'All') sp.set('outputType', params.outputType);
     sp.set('page', String(params.page ?? 1));
     sp.set('limit', String(params.limit ?? 50));
-    const res = await fetch(`/api/problems?${sp.toString()}`);
+    const res = await fetch(`/api/problems?${sp.toString()}`, {
+      signal: options?.signal,
+    });
     if (!res.ok) return null;
     return (await res.json()) as { items: RemoteProblemSummary[]; total: number; page: number; limit: number };
   } catch {
@@ -185,18 +199,22 @@ export interface ExecuteResult {
   error?: string;
 }
 
-export async function executeCode(payload: {
-  language: string;
-  source: string;
-  stdin: string;
-  expected?: string | null;
-  checkerType?: string;
-}): Promise<ExecuteResult> {
+export async function executeCode(
+  payload: {
+    language: string;
+    source: string;
+    stdin: string;
+    expected?: string | null;
+    checkerType?: string;
+  },
+  options?: { signal?: AbortSignal },
+): Promise<ExecuteResult> {
   try {
     const res = await fetch('/api/execute', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: options?.signal,
     });
     const data = (await res.json()) as Partial<ExecuteResult> & { error?: string };
     if (!res.ok || !data.ok) {
@@ -214,6 +232,9 @@ export async function executeCode(payload: {
     }
     return data as ExecuteResult;
   } catch (err) {
+    if (options?.signal?.aborted || isAbortError(err)) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : 'Network error reaching judge sandbox';
     return {
       ok: false,

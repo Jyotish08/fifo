@@ -31,16 +31,19 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   useEffect(() => {
     if (!open || query.trim().startsWith('>')) return;
-    let active = true;
+    const controller = new AbortController();
     const t = window.setTimeout(() => {
-      void fetchProblems({ q: query.trim(), limit: 7, page: 1 }).then((data) => {
-        if (!active || !data) return;
+      void fetchProblems(
+        { q: query.trim(), limit: 7, page: 1 },
+        { signal: controller.signal },
+      ).then((data) => {
+        if (controller.signal.aborted || !data) return;
         setRemoteProblems(data.items);
       });
     }, 120);
     return () => {
-      active = false;
       window.clearTimeout(t);
+      controller.abort();
     };
   }, [open, query]);
 

@@ -27,7 +27,7 @@ import {
 } from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
-import { executeCode } from '../utils/api';
+import { executeCode, isAbortError } from '../utils/api';
 import { ConstraintsList, MathProse } from '../utils/mathText';
 
 type WorkspaceTab = 'Statement' | 'Editorial' | 'Submissions' | 'Discuss / Hacks';
@@ -152,6 +152,7 @@ export default function WorkspacePage() {
   const finishWorkspaceExecution = useAppStore((state) => state.finishWorkspaceExecution);
   const resetWorkspaceExecution = useAppStore((state) => state.resetWorkspaceExecution);
   const executionIdRef = useRef(0);
+  const executionAbortRef = useRef<AbortController | null>(null);
   // Always honor the user's sticky global language preference across problems
   const language = preferences.defaultLanguage;
   const contestId = layoutContestId ?? undefined;
@@ -198,6 +199,8 @@ export default function WorkspacePage() {
 
   useEffect(() => {
     executionIdRef.current += 1;
+    executionAbortRef.current?.abort();
+    executionAbortRef.current = null;
     resetWorkspaceExecution();
     setSampleOverrides({});
     setCustomCases([]);
@@ -208,6 +211,8 @@ export default function WorkspacePage() {
   useEffect(() => {
     return () => {
       executionIdRef.current += 1;
+      executionAbortRef.current?.abort();
+      executionAbortRef.current = null;
       useAppStore.getState().resetWorkspaceExecution();
     };
   }, []);
@@ -273,6 +278,9 @@ export default function WorkspacePage() {
   async function runCode() {
     if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
     const runId = ++executionIdRef.current;
+    executionAbortRef.current?.abort();
+    const controller = new AbortController();
+    executionAbortRef.current = controller;
     const source = getCurrentCode();
     startWorkspaceExecution('running', 1);
     if (isMobile) setMobilePane('code');
@@ -288,14 +296,17 @@ export default function WorkspacePage() {
       : `Sample ${activeSampleIdx + 1}${inputModified ? ' (edited)' : ''}`;
 
     try {
-      const res = await executeCode({
-        language,
-        source,
-        stdin: activeInput,
-        expected,
-        checkerType: problem.outputType ?? 'exact',
-      });
-      if (executionIdRef.current !== runId) return;
+      const res = await executeCode(
+        {
+          language,
+          source,
+          stdin: activeInput,
+          expected,
+          checkerType: problem.outputType ?? 'exact',
+        },
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || executionIdRef.current !== runId) return;
 
       setRunResult({
         verdict: res.verdict,
@@ -309,7 +320,13 @@ export default function WorkspacePage() {
         exitCode: res.exitCode,
         caseLabel,
       });
+    } catch (err) {
+      if (controller.signal.aborted || executionIdRef.current !== runId || isAbortError(err)) return;
+      throw err;
     } finally {
+      if (executionAbortRef.current === controller) {
+        executionAbortRef.current = null;
+      }
       if (executionIdRef.current === runId) {
         finishWorkspaceExecution();
       }
@@ -323,6 +340,9 @@ export default function WorkspacePage() {
       return;
     }
     const runId = ++executionIdRef.current;
+    executionAbortRef.current?.abort();
+    const controller = new AbortController();
+    executionAbortRef.current = controller;
     const source = getCurrentCode();
     startWorkspaceExecution('submitting', validSamples.length);
     if (isMobile) setMobilePane('code');
@@ -342,19 +362,22 @@ export default function WorkspacePage() {
 
     try {
       for (let i = 0; i < validSamples.length; i++) {
-        if (executionIdRef.current !== runId) return;
+        if (controller.signal.aborted || executionIdRef.current !== runId) return;
         const sample = validSamples[i];
         caseOutcomes[i] = { index: i + 1, status: 'running' };
         setWorkspaceExecutionCase(i, { status: 'running' });
 
-        const res = await executeCode({
-          language,
-          source,
-          stdin: sample.input,
-          expected: sample.output,
-          checkerType: problem.outputType ?? 'exact',
-        });
-        if (executionIdRef.current !== runId) return;
+        const res = await executeCode(
+          {
+            language,
+            source,
+            stdin: sample.input,
+            expected: sample.output,
+            checkerType: problem.outputType ?? 'exact',
+          },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted || executionIdRef.current !== runId) return;
 
         maxWallMs = Math.max(maxWallMs, res.wallMs);
         const passed = res.verdict === 'Accepted';
@@ -391,7 +414,7 @@ export default function WorkspacePage() {
         }
       }
 
-      if (executionIdRef.current !== runId) return;
+      if (controller.signal.aborted || executionIdRef.current !== runId) return;
 
       const submission = addSubmission({
         problemId: problem.id,
@@ -427,7 +450,13 @@ export default function WorkspacePage() {
       } else {
         notify(`${finalVerdict}${failedTest ? ` on sample ${failedTest}` : ''} · #${submission.id}`);
       }
+    } catch (err) {
+      if (controller.signal.aborted || executionIdRef.current !== runId || isAbortError(err)) return;
+      throw err;
     } finally {
+      if (executionAbortRef.current === controller) {
+        executionAbortRef.current = null;
+      }
       if (executionIdRef.current === runId) {
         finishWorkspaceExecution();
       }

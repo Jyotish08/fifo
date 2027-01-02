@@ -75,6 +75,19 @@ const SANDBOX_LANG_MAP: Record<string, string> = {
   java: 'java',
 };
 
+export const SANDBOX_TIMEOUT_MS = {
+  health: 5_000,
+  setup: 10_000,
+  run: 30_000,
+  cleanup: 5_000,
+} as const;
+
+function isTimeoutOrAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: unknown }).name;
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
 function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: string): { pass: boolean; reason: string } {
   const norm = (s: string) =>
     s
@@ -187,7 +200,10 @@ export default {
         if (env.FIFO_INTERNAL_TOKEN) {
           headers['X-FIFO-Internal-Token'] = env.FIFO_INTERNAL_TOKEN;
         }
-        const res = await fetch(`${env.FIFO_SANDBOX_URL.replace(/\/+$/, '')}/health`, { headers });
+        const res = await fetch(`${env.FIFO_SANDBOX_URL.replace(/\/+$/, '')}/health`, {
+          headers,
+          signal: AbortSignal.timeout(SANDBOX_TIMEOUT_MS.health),
+        });
         const text = await res.text();
         return new Response(text, {
           status: res.status,
@@ -250,6 +266,7 @@ export default {
           const createRes = await fetch(`${base}/internal/tests`, {
             method: 'POST',
             headers: authHeaders,
+            signal: AbortSignal.timeout(SANDBOX_TIMEOUT_MS.setup),
             body: JSON.stringify({
               sessionId,
               slug: hostSlug,
@@ -270,6 +287,7 @@ export default {
           const runRes = await fetch(`${base}/internal/bench/run`, {
             method: 'POST',
             headers: authHeaders,
+            signal: AbortSignal.timeout(SANDBOX_TIMEOUT_MS.run),
             body: JSON.stringify({
               sessionId,
               slug: hostSlug,
@@ -340,7 +358,11 @@ export default {
             try {
               await fetch(
                 `${base}/internal/tests/${encodeURIComponent(testId)}?sessionId=${encodeURIComponent(sessionId)}&slug=${encodeURIComponent(hostSlug)}`,
-                { method: 'DELETE', headers: authHeaders },
+                {
+                  method: 'DELETE',
+                  headers: authHeaders,
+                  signal: AbortSignal.timeout(SANDBOX_TIMEOUT_MS.cleanup),
+                },
               );
             } catch {
               // Best-effort cleanup
@@ -710,6 +732,17 @@ export default {
 
       return json({ error: 'Not found' }, 404);
     } catch (error) {
+      if (isTimeoutOrAbortError(error)) {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            message: 'Upstream sandbox request timed out',
+            path: pathname,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+        return json({ ok: false, error: 'Judge sandbox request timed out.' }, 504);
+      }
       console.error(
         JSON.stringify({
           level: 'error',
