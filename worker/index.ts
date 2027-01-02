@@ -66,6 +66,40 @@ const VALID_VERDICTS = new Set([
   'Runtime Error',
 ]);
 
+export const MAX_SOURCE_LENGTH = 200_000;
+export const MAX_INPUT_LENGTH = 200_000;
+export const MAX_BATCH_CASES = 50;
+export const MAX_BATCH_INPUT_LENGTH = 500_000;
+
+export type ExecuteVerdict =
+  | 'Accepted'
+  | 'Wrong Answer'
+  | 'Time Limit Exceeded'
+  | 'Compilation Error'
+  | 'Runtime Error'
+  | 'Ran';
+
+export interface RawSandboxResult {
+  testId?: string;
+  rawStdout?: string;
+  actual?: string;
+  stderr?: string;
+  exitCode?: number | null;
+  wallMs?: number;
+  cpuMs?: number;
+  verdict?: string;
+}
+
+export interface EvaluatedExecuteResult {
+  verdict: ExecuteVerdict;
+  reason: string;
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  wallMs: number;
+  cpuMs: number;
+}
+
 const SANDBOX_LANG_MAP: Record<string, string> = {
   'C++20': 'cpp',
   'Python 3': 'python',
@@ -75,7 +109,7 @@ const SANDBOX_LANG_MAP: Record<string, string> = {
   java: 'java',
 };
 
-function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: string): { pass: boolean; reason: string } {
+export function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: string): { pass: boolean; reason: string } {
   const norm = (s: string) =>
     s
       .replace(/\r\n/g, '\n')
@@ -122,6 +156,51 @@ function compareOutputs(actualRaw: string, expectedRaw: string, checkerType: str
   return { pass: false, reason: 'output mismatch' };
 }
 
+export function evaluateSandboxResult(
+  r: RawSandboxResult | undefined,
+  fallbackVerdict: string | undefined,
+  expected: string | null | undefined,
+  checkerType: string | undefined,
+): EvaluatedExecuteResult {
+  const stdout = typeof r?.rawStdout === 'string' ? r.rawStdout : typeof r?.actual === 'string' ? r.actual : '';
+  const stderr = typeof r?.stderr === 'string' ? r.stderr : '';
+  const exitCode = typeof r?.exitCode === 'number' ? r.exitCode : 0;
+  const wallMs = typeof r?.wallMs === 'number' ? r.wallMs : 0;
+  const cpuMs = typeof r?.cpuMs === 'number' ? r.cpuMs : 0;
+  const rawVerdict = (r?.verdict ?? fallbackVerdict ?? '').toUpperCase();
+
+  let verdict: ExecuteVerdict;
+  let reason = '';
+
+  if (rawVerdict === 'CE') {
+    verdict = 'Compilation Error';
+    reason = 'Compilation failed';
+  } else if (rawVerdict === 'TLE') {
+    verdict = 'Time Limit Exceeded';
+    reason = 'Time limit exceeded';
+  } else if (rawVerdict === 'RE' || exitCode !== 0) {
+    verdict = 'Runtime Error';
+    reason = `Exited with code ${exitCode}`;
+  } else if (typeof expected === 'string' && expected.trim().length > 0) {
+    const cmp = compareOutputs(stdout, expected, checkerType ?? 'exact');
+    verdict = cmp.pass ? 'Accepted' : 'Wrong Answer';
+    reason = cmp.reason;
+  } else {
+    verdict = 'Ran';
+    reason = 'Executed on custom input';
+  }
+
+  return {
+    verdict,
+    reason,
+    stdout,
+    stderr,
+    exitCode,
+    wallMs,
+    cpuMs,
+  };
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -149,7 +228,7 @@ function safeJsonParse<T>(value: string | null, fallback: T): T {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
 
@@ -205,6 +284,7 @@ export default {
           stdin?: string;
           expected?: string | null;
           checkerType?: string;
+          cases?: unknown;
         };
         const langKey = (body.language ?? '').trim();
         const sandboxLang = SANDBOX_LANG_MAP[langKey];
@@ -223,12 +303,78 @@ export default {
         if (!source.trim()) {
           return json({ error: 'Source code cannot be empty.' }, 400);
         }
-        if (source.length > 200_000) {
+        if (source.length > MAX_SOURCE_LENGTH) {
           return json({ error: 'Source code exceeds maximum size.' }, 413);
         }
-        const stdin = typeof body.stdin === 'string' ? body.stdin : '';
-        if (stdin.length > 200_000) {
-          return json({ error: 'Input exceeds maximum size.' }, 413);
+
+        const isBatch = body.cases !== undefined;
+        interface NormalizedCase {
+          name: string;
+          stdin: string;
+          expected: string | null;
+          checkerType: string;
+        }
+        const normalizedCases: NormalizedCase[] = [];
+
+        if (isBatch) {
+          if (!Array.isArray(body.cases)) {
+            return json({ error: 'Batch cases must be an array.' }, 400);
+          }
+          if (body.cases.length === 0) {
+            return json({ error: 'At least one test case is required.' }, 400);
+          }
+          if (body.cases.length > MAX_BATCH_CASES) {
+            return json({ error: `Batch exceeds maximum test case count (${MAX_BATCH_CASES}).` }, 413);
+          }
+          let totalInputLength = 0;
+          for (let i = 0; i < body.cases.length; i++) {
+            const rawCase = body.cases[i] as {
+              stdin?: unknown;
+              expected?: unknown;
+              checkerType?: unknown;
+              name?: unknown;
+            } | null;
+            if (!rawCase || typeof rawCase !== 'object') {
+              return json({ error: `Invalid test case at index ${i}.` }, 400);
+            }
+            if (rawCase.stdin !== undefined && typeof rawCase.stdin !== 'string') {
+              return json({ error: `Invalid stdin at test case ${i}.` }, 400);
+            }
+            const caseStdin = typeof rawCase.stdin === 'string' ? rawCase.stdin : '';
+            if (caseStdin.length > MAX_INPUT_LENGTH) {
+              return json({ error: `Input at test case ${i + 1} exceeds maximum size.` }, 413);
+            }
+            totalInputLength += caseStdin.length;
+            if (totalInputLength > MAX_BATCH_INPUT_LENGTH) {
+              return json({ error: 'Combined batch input exceeds maximum size.' }, 413);
+            }
+            const caseExpected = typeof rawCase.expected === 'string' ? rawCase.expected : null;
+            const caseChecker =
+              typeof rawCase.checkerType === 'string' && rawCase.checkerType.trim()
+                ? rawCase.checkerType
+                : (body.checkerType ?? 'exact');
+            const caseName =
+              typeof rawCase.name === 'string' && rawCase.name.trim()
+                ? rawCase.name.trim().slice(0, 64)
+                : `case-${i + 1}`;
+            normalizedCases.push({
+              name: caseName,
+              stdin: caseStdin,
+              expected: caseExpected,
+              checkerType: caseChecker,
+            });
+          }
+        } else {
+          const stdin = typeof body.stdin === 'string' ? body.stdin : '';
+          if (stdin.length > MAX_INPUT_LENGTH) {
+            return json({ error: 'Input exceeds maximum size.' }, 413);
+          }
+          normalizedCases.push({
+            name: 'run',
+            stdin,
+            expected: typeof body.expected === 'string' ? body.expected : null,
+            checkerType: body.checkerType ?? 'exact',
+          });
         }
 
         const base = env.FIFO_SANDBOX_URL.replace(/\/+$/, '');
@@ -244,27 +390,51 @@ export default {
 
         const sessionId = `cf_${crypto.randomUUID().slice(0, 12)}`;
         const hostSlug = 'fifo-balanced-parens';
-        let testId: string | null = null;
+        const createdTestIds: string[] = [];
 
         try {
-          const createRes = await fetch(`${base}/internal/tests`, {
-            method: 'POST',
-            headers: authHeaders,
-            body: JSON.stringify({
-              sessionId,
-              slug: hostSlug,
-              name: 'run',
-              input: stdin.endsWith('\n') ? stdin : `${stdin}\n`,
+          const registrationOutcomes = await Promise.allSettled(
+            normalizedCases.map(async (tc) => {
+              const createRes = await fetch(`${base}/internal/tests`, {
+                method: 'POST',
+                headers: authHeaders,
+                body: JSON.stringify({
+                  sessionId,
+                  slug: hostSlug,
+                  name: tc.name,
+                  input: tc.stdin.endsWith('\n') ? tc.stdin : `${tc.stdin}\n`,
+                }),
+              });
+              if (!createRes.ok) {
+                const errText = await createRes.text();
+                return {
+                  ok: false as const,
+                  error: `Sandbox test setup failed (${createRes.status}): ${errText.slice(0, 200)}`,
+                };
+              }
+              const created = (await createRes.json()) as { test?: { id?: string } };
+              const id = created.test?.id ?? null;
+              if (!id) {
+                return {
+                  ok: false as const,
+                  error: 'Sandbox did not return a test ID.',
+                };
+              }
+              createdTestIds.push(id);
+              return { ok: true as const, id };
             }),
-          });
-          if (!createRes.ok) {
-            const errText = await createRes.text();
-            return json({ error: `Sandbox test setup failed (${createRes.status}): ${errText.slice(0, 200)}` }, 502);
-          }
-          const created = (await createRes.json()) as { test?: { id?: string } };
-          testId = created.test?.id ?? null;
-          if (!testId) {
-            return json({ error: 'Sandbox did not return a test ID.' }, 502);
+          );
+
+          const testIds: string[] = [];
+          for (const outcome of registrationOutcomes) {
+            if (outcome.status === 'rejected') {
+              const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+              return json({ error: `Sandbox test setup failed: ${msg.slice(0, 200)}` }, 502);
+            }
+            if (!outcome.value.ok) {
+              return json({ error: outcome.value.error }, 502);
+            }
+            testIds.push(outcome.value.id);
           }
 
           const runRes = await fetch(`${base}/internal/bench/run`, {
@@ -275,7 +445,7 @@ export default {
               slug: hostSlug,
               language: sandboxLang,
               source,
-              testIds: [testId],
+              testIds,
             }),
           });
           if (!runRes.ok) {
@@ -285,65 +455,53 @@ export default {
           const runData = (await runRes.json()) as {
             verdict?: string;
             compileWarning?: string | null;
-            results?: Array<{
-              rawStdout?: string;
-              actual?: string;
-              stderr?: string;
-              exitCode?: number | null;
-              wallMs?: number;
-              cpuMs?: number;
-              verdict?: string;
-            }>;
+            results?: RawSandboxResult[];
           };
 
-          const r = runData.results?.[0];
-          const stdout = typeof r?.rawStdout === 'string' ? r.rawStdout : typeof r?.actual === 'string' ? r.actual : '';
-          const stderr = typeof r?.stderr === 'string' ? r.stderr : '';
-          const exitCode = typeof r?.exitCode === 'number' ? r.exitCode : 0;
-          const wallMs = typeof r?.wallMs === 'number' ? r.wallMs : 0;
-          const cpuMs = typeof r?.cpuMs === 'number' ? r.cpuMs : 0;
-          const rawVerdict = (r?.verdict ?? runData.verdict ?? '').toUpperCase();
+          const byTestId = new Map<string, RawSandboxResult>();
+          for (const item of runData.results ?? []) {
+            if (item && typeof item.testId === 'string') {
+              byTestId.set(item.testId, item);
+            }
+          }
+          const topVerdict = (runData.verdict ?? '').toUpperCase();
+          const firstResult = runData.results?.[0];
 
-          let verdict: 'Accepted' | 'Wrong Answer' | 'Time Limit Exceeded' | 'Compilation Error' | 'Runtime Error' | 'Ran';
-          let reason = '';
+          const evaluated = normalizedCases.map((tc, idx) => {
+            const raw =
+              byTestId.get(testIds[idx]) ??
+              runData.results?.[idx] ??
+              (topVerdict === 'CE' ? firstResult : undefined);
+            return evaluateSandboxResult(raw, runData.verdict, tc.expected, tc.checkerType);
+          });
 
-          if (rawVerdict === 'CE') {
-            verdict = 'Compilation Error';
-            reason = 'Compilation failed';
-          } else if (rawVerdict === 'TLE') {
-            verdict = 'Time Limit Exceeded';
-            reason = 'Time limit exceeded';
-          } else if (rawVerdict === 'RE' || exitCode !== 0) {
-            verdict = 'Runtime Error';
-            reason = `Exited with code ${exitCode}`;
-          } else if (typeof body.expected === 'string' && body.expected.trim().length > 0) {
-            const cmp = compareOutputs(stdout, body.expected, body.checkerType ?? 'exact');
-            verdict = cmp.pass ? 'Accepted' : 'Wrong Answer';
-            reason = cmp.reason;
-          } else {
-            verdict = 'Ran';
-            reason = 'Executed on custom input';
+          if (isBatch) {
+            return json({
+              ok: true,
+              results: evaluated,
+            });
           }
 
           return json({
             ok: true,
-            verdict,
-            reason,
-            stdout,
-            stderr,
-            exitCode,
-            wallMs,
-            cpuMs,
+            ...evaluated[0],
           });
         } finally {
-          if (testId) {
-            try {
-              await fetch(
-                `${base}/internal/tests/${encodeURIComponent(testId)}?sessionId=${encodeURIComponent(sessionId)}&slug=${encodeURIComponent(hostSlug)}`,
-                { method: 'DELETE', headers: authHeaders },
-              );
-            } catch {
-              // Best-effort cleanup
+          if (createdTestIds.length > 0) {
+            const cleanupPromise = Promise.allSettled(
+              createdTestIds.map((id) =>
+                fetch(
+                  `${base}/internal/tests/${encodeURIComponent(id)}?sessionId=${encodeURIComponent(sessionId)}&slug=${encodeURIComponent(hostSlug)}`,
+                  { method: 'DELETE', headers: authHeaders },
+                ).catch(() => {
+                  // Best-effort cleanup
+                }),
+              ),
+            );
+            if (ctx && typeof ctx.waitUntil === 'function') {
+              ctx.waitUntil(cleanupPromise);
+            } else {
+              void cleanupPromise;
             }
           }
         }

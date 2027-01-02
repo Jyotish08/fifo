@@ -229,4 +229,55 @@ export async function executeCode(payload: {
   }
 }
 
+export interface ExecuteBatchCase {
+  stdin: string;
+  expected?: string | null;
+  checkerType?: string;
+}
 
+export interface ExecuteBatchResult {
+  ok: boolean;
+  results: ExecuteResult[];
+  error?: string;
+}
+
+export async function executeCodeBatch(payload: {
+  language: string;
+  source: string;
+  cases: ExecuteBatchCase[];
+  checkerType?: string;
+}): Promise<ExecuteBatchResult> {
+  try {
+    const res = await fetch('/api/execute', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      results?: Array<Omit<ExecuteResult, 'ok'>>;
+      error?: string;
+    };
+    if (!res.ok || !data.ok || !Array.isArray(data.results)) {
+      return {
+        ok: false,
+        results: [],
+        error: data.error || `Execution error (${res.status})`,
+      };
+    }
+    return {
+      ok: true,
+      results: data.results.map((item) => ({
+        ok: true,
+        ...item,
+      })),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Network error reaching judge sandbox';
+    return {
+      ok: false,
+      results: [],
+      error: msg,
+    };
+  }
+}

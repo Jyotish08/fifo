@@ -18,34 +18,20 @@ import {
 import { detectMultiTest, getStarterTemplate } from '../data/templates';
 import EditorPane from '../components/workspace/EditorPane';
 import SplitHandle from '../components/workspace/SplitHandle';
-import type { DiscussThread, Language, Problem, Verdict } from '../data/types';
+import type { DiscussThread, Language, Problem } from '../data/types';
 import {
   draftKey,
   useAppStore,
-  type WorkspaceCaseOutcome,
   type WorkspaceExecutionState,
 } from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
-import { executeCode } from '../utils/api';
+import { executeCode, executeCodeBatch } from '../utils/api';
+import { evaluateBatchSubmission, type EvaluatedRunResult } from '../utils/judge';
 import { ConstraintsList, MathProse } from '../utils/mathText';
 
 type WorkspaceTab = 'Statement' | 'Editorial' | 'Submissions' | 'Discuss / Hacks';
-type RunResult = {
-  verdict: Verdict | 'Ran';
-  reason?: string;
-  timeMs: number;
-  cpuMs?: number;
-  input: string;
-  expected: string | null;
-  actual: string;
-  stderr?: string;
-  exitCode?: number;
-  caseLabel?: string;
-  passedCount?: number;
-  totalCases?: number;
-  outcomes?: WorkspaceCaseOutcome[];
-};
+type RunResult = EvaluatedRunResult;
 type CustomCase = { id: string; label: string; input: string };
 type ExtendedProblem = WorkspaceProblem;
 
@@ -330,65 +316,38 @@ export default function WorkspacePage() {
     setRunnerTab('Test Result');
     setRunResult(null);
 
-    let finalVerdict: Verdict = 'Accepted';
-    let failedTest: number | undefined;
-    let maxWallMs = 0;
-    let lastResult: RunResult | null = null;
-    let passedCount = 0;
-    const caseOutcomes: WorkspaceCaseOutcome[] = validSamples.map((_, idx) => ({
-      index: idx + 1,
-      status: 'pending',
-    }));
-
     try {
       for (let i = 0; i < validSamples.length; i++) {
-        if (executionIdRef.current !== runId) return;
-        const sample = validSamples[i];
-        caseOutcomes[i] = { index: i + 1, status: 'running' };
         setWorkspaceExecutionCase(i, { status: 'running' });
+      }
 
-        const res = await executeCode({
-          language,
-          source,
+      const batch = await executeCodeBatch({
+        language,
+        source,
+        checkerType: problem.outputType ?? 'exact',
+        cases: validSamples.map((sample) => ({
           stdin: sample.input,
           expected: sample.output,
-          checkerType: problem.outputType ?? 'exact',
-        });
-        if (executionIdRef.current !== runId) return;
+        })),
+      });
+      if (executionIdRef.current !== runId) return;
 
-        maxWallMs = Math.max(maxWallMs, res.wallMs);
-        const passed = res.verdict === 'Accepted';
-        caseOutcomes[i] = {
-          index: i + 1,
-          status: passed ? 'passed' : 'failed',
-          verdict: res.verdict,
-          timeMs: res.wallMs,
-        };
+      const {
+        finalVerdict,
+        failedTest,
+        maxWallMs,
+        passedCount,
+        caseOutcomes,
+        lastResult,
+      } = evaluateBatchSubmission(validSamples, batch);
+
+      for (let i = 0; i < caseOutcomes.length; i++) {
+        const outcome = caseOutcomes[i];
         setWorkspaceExecutionCase(i, {
-          status: passed ? 'passed' : 'failed',
-          verdict: res.verdict,
-          timeMs: res.wallMs,
+          status: outcome.status,
+          verdict: outcome.verdict,
+          timeMs: outcome.timeMs,
         });
-
-        lastResult = {
-          verdict: res.verdict,
-          reason: res.reason,
-          timeMs: res.wallMs,
-          cpuMs: res.cpuMs,
-          input: sample.input,
-          expected: sample.output,
-          actual: res.stdout,
-          stderr: res.stderr,
-          exitCode: res.exitCode,
-          caseLabel: `Sample ${i + 1} / ${validSamples.length}`,
-        };
-        if (passed) {
-          passedCount += 1;
-        } else {
-          finalVerdict = res.verdict === 'Ran' ? 'Wrong Answer' : res.verdict;
-          failedTest = i + 1;
-          break;
-        }
       }
 
       if (executionIdRef.current !== runId) return;
