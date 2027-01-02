@@ -22,9 +22,12 @@ import type { DiscussThread, Language, Problem, Verdict } from '../data/types';
 import {
   draftKey,
   useAppStore,
+} from '../store/useAppStore';
+import {
+  useWorkspaceExecutionStore,
   type WorkspaceCaseOutcome,
   type WorkspaceExecutionState,
-} from '../store/useAppStore';
+} from '../store/useWorkspaceExecutionStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
 import { executeCode } from '../utils/api';
@@ -146,11 +149,11 @@ export default function WorkspacePage() {
   const updateDraft = useAppStore((state) => state.updateDraft);
   const setLanguage = useAppStore((state) => state.setLanguage);
   const addSubmission = useAppStore((state) => state.addSubmission);
-  const workspaceExecution = useAppStore((state) => state.workspaceExecution);
-  const startWorkspaceExecution = useAppStore((state) => state.startWorkspaceExecution);
-  const setWorkspaceExecutionCase = useAppStore((state) => state.setWorkspaceExecutionCase);
-  const finishWorkspaceExecution = useAppStore((state) => state.finishWorkspaceExecution);
-  const resetWorkspaceExecution = useAppStore((state) => state.resetWorkspaceExecution);
+  const workspaceExecution = useWorkspaceExecutionStore((state) => state.workspaceExecution);
+  const startWorkspaceExecution = useWorkspaceExecutionStore((state) => state.startWorkspaceExecution);
+  const setWorkspaceExecutionCase = useWorkspaceExecutionStore((state) => state.setWorkspaceExecutionCase);
+  const finishWorkspaceExecution = useWorkspaceExecutionStore((state) => state.finishWorkspaceExecution);
+  const resetWorkspaceExecution = useWorkspaceExecutionStore((state) => state.resetWorkspaceExecution);
   const executionIdRef = useRef(0);
   // Always honor the user's sticky global language preference across problems
   const language = preferences.defaultLanguage;
@@ -208,7 +211,7 @@ export default function WorkspacePage() {
   useEffect(() => {
     return () => {
       executionIdRef.current += 1;
-      useAppStore.getState().resetWorkspaceExecution();
+      useWorkspaceExecutionStore.getState().resetWorkspaceExecution();
     };
   }, []);
 
@@ -271,7 +274,7 @@ export default function WorkspacePage() {
   }, []);
 
   async function runCode() {
-    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
+    if (useWorkspaceExecutionStore.getState().workspaceExecution.status !== 'idle') return;
     const runId = ++executionIdRef.current;
     const source = getCurrentCode();
     startWorkspaceExecution('running', 1);
@@ -317,7 +320,7 @@ export default function WorkspacePage() {
   }
 
   async function submitCode() {
-    if (useAppStore.getState().workspaceExecution.status !== 'idle') return;
+    if (useWorkspaceExecutionStore.getState().workspaceExecution.status !== 'idle') return;
     if (validSamples.length === 0) {
       notify('No test cases available to judge this problem yet.');
       return;
