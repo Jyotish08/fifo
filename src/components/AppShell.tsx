@@ -4,6 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Clock3, Loader2, Play, Search, 
 import { contests, problems } from '../data/seed';
 import type { Problem } from '../data/types';
 import { useAppStore, type VerdictMode } from '../store/useAppStore';
+import { useWorkspaceExecutionStore } from '../store/useWorkspaceExecutionStore';
 import { Avatar, Button, CheckerBadge, Logo, Popover, RatingText, Select, Toggle } from './primitives';
 import { CommandPalette } from './CommandPalette';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -262,7 +263,7 @@ function WorkspaceHeader({
   const [activePopover, setActivePopover] = useState<'timer' | 'mode' | null>(null);
   const mode = useAppStore((state) => state.preferences.verdictMode);
   const setMode = useAppStore((state) => state.setVerdictMode);
-  const executionStatus = useAppStore((state) => state.workspaceExecution.status);
+  const executionStatus = useWorkspaceExecutionStore((state) => state.workspaceExecution.status);
   const isBusy = executionStatus !== 'idle';
   const isRunning = executionStatus === 'running';
   const isSubmitting = executionStatus === 'submitting';
@@ -579,7 +580,7 @@ export function AppLayout() {
       if (command && event.shiftKey && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        if (useAppStore.getState().workspaceExecution.status === 'idle') {
+        if (useWorkspaceExecutionStore.getState().workspaceExecution.status === 'idle') {
           dispatchAction('submit');
         }
         return;
@@ -587,7 +588,7 @@ export function AppLayout() {
       if (command && event.key === 'Enter') {
         event.preventDefault();
         event.stopPropagation();
-        if (useAppStore.getState().workspaceExecution.status === 'idle') {
+        if (useWorkspaceExecutionStore.getState().workspaceExecution.status === 'idle') {
           dispatchAction('run');
         }
         return;

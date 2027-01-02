@@ -45,50 +45,136 @@ export interface GoogleUser {
   picture?: string;
 }
 
-export type WorkspaceExecutionStatus = 'idle' | 'running' | 'submitting';
-export type WorkspaceCaseStatus = 'pending' | 'running' | 'passed' | 'failed';
+export const APP_STORE_STORAGE_KEY = 'codebase-client-store';
+export const SUBMISSIONS_STORAGE_KEY = 'codebase-client-submissions';
+export const MAX_PERSISTED_SUBMISSIONS = 50;
+export const MAX_PERSISTED_SUBMISSIONS_BYTES = 256 * 1024;
 
-export interface WorkspaceCaseOutcome {
-  index: number;
-  status: WorkspaceCaseStatus;
-  verdict?: Verdict | 'Ran';
-  timeMs?: number;
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+function getSafeLocalStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
 }
 
-export interface WorkspaceExecutionState {
-  status: WorkspaceExecutionStatus;
-  currentCase: number;
-  totalCases: number;
-  passedCount: number;
-  outcomes: WorkspaceCaseOutcome[];
+function mergeSubmissions(existing: Submission[], incoming: Submission[]): Submission[] {
+  const byId = new Map<string, Submission>();
+  for (const s of stripLegacySeedSubmissions(existing)) {
+    byId.set(s.id, s);
+  }
+  for (const s of stripLegacySeedSubmissions(incoming)) {
+    byId.set(s.id, s);
+  }
+  return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
-const INITIAL_WORKSPACE_EXECUTION: WorkspaceExecutionState = {
-  status: 'idle',
-  currentCase: 0,
-  totalCases: 0,
-  passedCount: 0,
-  outcomes: [],
-};
+export function boundPersistedSubmissions(list: Submission[]): Submission[] {
+  const sorted = [...stripLegacySeedSubmissions(list)].sort((a, b) => b.createdAt - a.createdAt);
+  const selected: Submission[] = [];
+  let totalBytes = 2; // "[]"
+  for (const item of sorted) {
+    if (selected.length >= MAX_PERSISTED_SUBMISSIONS) break;
+    const serialized = JSON.stringify(item);
+    const itemBytes =
+      (utf8Encoder ? utf8Encoder.encode(serialized).length : serialized.length) +
+      (selected.length > 0 ? 1 : 0);
+    if (totalBytes + itemBytes > MAX_PERSISTED_SUBMISSIONS_BYTES) continue;
+    selected.push(item);
+    totalBytes += itemBytes;
+  }
+  return selected;
+}
+
+export function loadPersistedSubmissions(): Submission[] {
+  const storage = getSafeLocalStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(SUBMISSIONS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return stripLegacySeedSubmissions(parsed as Submission[]).sort(
+      (a, b) => b.createdAt - a.createdAt,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedSubmissions(list: Submission[]): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) return;
+  try {
+    const bounded = boundPersistedSubmissions(list);
+    const serialized = JSON.stringify(bounded);
+    if (storage.getItem(SUBMISSIONS_STORAGE_KEY) === serialized) return;
+    storage.setItem(SUBMISSIONS_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore quota or storage access errors; full list remains in memory
+  }
+}
+
+function migrateLegacyStorePayload(storage: Storage, name: string, raw: string): string {
+  if (name !== APP_STORE_STORAGE_KEY || !raw.includes('"submissions"')) {
+    return raw;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { state?: Record<string, unknown>; version?: number };
+    if (!parsed || typeof parsed !== 'object' || !parsed.state || typeof parsed.state !== 'object') {
+      return raw;
+    }
+    if (!Object.prototype.hasOwnProperty.call(parsed.state, 'submissions')) {
+      return raw;
+    }
+    const legacyRaw = parsed.state.submissions;
+    if (Array.isArray(legacyRaw)) {
+      const existing = loadPersistedSubmissions();
+      const merged = mergeSubmissions(existing, legacyRaw as Submission[]);
+      if (merged.length > 0) {
+        savePersistedSubmissions(merged);
+      }
+    }
+    const nextState = { ...parsed.state };
+    delete nextState.submissions;
+    delete nextState.workspaceExecution;
+    const cleaned = JSON.stringify({ ...parsed, state: nextState });
+    try {
+      storage.setItem(name, cleaned);
+    } catch {
+      // Ignore storage write errors during migration
+    }
+    return cleaned;
+  } catch {
+    return raw;
+  }
+}
 
 function createDeduplicatedLocalStorage(): StateStorage {
   let lastWrittenKey: string | null = null;
   let lastWrittenValue: string | null = null;
   return {
     getItem: (name) => {
-      const value = localStorage.getItem(name);
+      const storage = getSafeLocalStorage();
+      if (!storage) return null;
+      const raw = storage.getItem(name);
+      const value = raw !== null ? migrateLegacyStorePayload(storage, name, raw) : null;
       lastWrittenKey = name;
       lastWrittenValue = value;
       return value;
     },
     setItem: (name, value) => {
+      const storage = getSafeLocalStorage();
+      if (!storage) return;
       if (lastWrittenKey === name && lastWrittenValue === value) return;
-      if (localStorage.getItem(name) === value) {
+      if (storage.getItem(name) === value) {
         lastWrittenKey = name;
         lastWrittenValue = value;
         return;
       }
-      localStorage.setItem(name, value);
+      storage.setItem(name, value);
       lastWrittenKey = name;
       lastWrittenValue = value;
     },
@@ -97,7 +183,8 @@ function createDeduplicatedLocalStorage(): StateStorage {
         lastWrittenKey = null;
         lastWrittenValue = null;
       }
-      localStorage.removeItem(name);
+      const storage = getSafeLocalStorage();
+      storage?.removeItem(name);
     },
   };
 }
@@ -111,7 +198,6 @@ interface AppState {
   registeredContests: string[];
   activeContest: ContestSession | null;
   preferences: Preferences;
-  workspaceExecution: WorkspaceExecutionState;
   hydrateFromCloud: () => Promise<void>;
   setUser: (user: GoogleUser | null) => void;
   signOut: () => void;
@@ -125,13 +211,6 @@ interface AppState {
   updateTemplate: (language: Language, template: string) => void;
   toggleVim: () => void;
   setVerdictMode: (mode: VerdictMode) => void;
-  startWorkspaceExecution: (mode: 'running' | 'submitting', totalCases?: number) => void;
-  setWorkspaceExecutionCase: (
-    caseIndex: number,
-    patch: Partial<Omit<WorkspaceCaseOutcome, 'index'>>,
-  ) => void;
-  finishWorkspaceExecution: () => void;
-  resetWorkspaceExecution: () => void;
 }
 
 export const draftKey = (problemId: string, language: Language) => `${problemId}:${language}`;
@@ -156,28 +235,26 @@ function scheduleStateSync(getState: () => AppState) {
 
 export const useAppStore = create<AppState>()(persist((set, get) => ({
   user: null,
-  submissions: [],
+  submissions: loadPersistedSubmissions(),
   drafts: {},
   languages: {},
   customTemplates: {},
   registeredContests: [],
   activeContest: null,
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
-  workspaceExecution: INITIAL_WORKSPACE_EXECUTION,
   hydrateFromCloud: async () => {
     const current = get();
     // Clean any legacy seeded submissions immediately even if offline
-    set((state) => ({
-      submissions: stripLegacySeedSubmissions(state.submissions),
-    }));
+    const cleanedLocal = stripLegacySeedSubmissions(current.submissions);
+    if (cleanedLocal.length !== current.submissions.length) {
+      set({ submissions: cleanedLocal });
+      savePersistedSubmissions(cleanedLocal);
+    }
     const remote = await fetchRemoteState(current.user);
     if (!remote) return;
+    let mergedSubmissions: Submission[] = [];
     set((state) => {
-      const byId = new Map<string, Submission>();
-      [...stripLegacySeedSubmissions(state.submissions), ...remote.submissions].forEach((s) => {
-        byId.set(s.id, s);
-      });
-      const mergedSubmissions = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+      mergedSubmissions = mergeSubmissions(state.submissions, remote.submissions);
       if (!remote.state) {
         return { submissions: mergedSubmissions };
       }
@@ -193,6 +270,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
         preferences: { ...state.preferences, ...remote.state.preferences },
       };
     });
+    savePersistedSubmissions(mergedSubmissions);
   },
   setUser: (user) => {
     set({ user });
@@ -218,7 +296,12 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       createdAt: Date.now(),
       mine: true,
     };
-    set((state) => ({ submissions: [submission, ...state.submissions] }));
+    let nextSubmissions: Submission[] = [];
+    set((state) => {
+      nextSubmissions = [submission, ...state.submissions];
+      return { submissions: nextSubmissions };
+    });
+    savePersistedSubmissions(nextSubmissions);
     void pushRemoteSubmission(get().user, submission);
     return submission;
   },
@@ -256,58 +339,11 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     set((state) => ({ preferences: { ...state.preferences, verdictMode: mode } }));
     scheduleStateSync(get);
   },
-  startWorkspaceExecution: (mode, totalCases = 0) => {
-    const outcomes: WorkspaceCaseOutcome[] =
-      mode === 'submitting'
-        ? Array.from({ length: totalCases }, (_, idx) => ({
-            index: idx + 1,
-            status: 'pending',
-          }))
-        : [];
-    set({
-      workspaceExecution: {
-        status: mode,
-        currentCase: totalCases > 0 ? 1 : 0,
-        totalCases,
-        passedCount: 0,
-        outcomes,
-      },
-    });
-  },
-  setWorkspaceExecutionCase: (caseIndex, patch) => {
-    set((state) => {
-      const prev = state.workspaceExecution;
-      const outcomes = prev.outcomes.map((item, idx) =>
-        idx === caseIndex ? { ...item, ...patch } : item,
-      );
-      const passedCount = outcomes.filter((item) => item.status === 'passed').length;
-      return {
-        workspaceExecution: {
-          ...prev,
-          currentCase: caseIndex + 1,
-          passedCount,
-          outcomes,
-        },
-      };
-    });
-  },
-  finishWorkspaceExecution: () => {
-    set((state) => ({
-      workspaceExecution: {
-        ...state.workspaceExecution,
-        status: 'idle',
-      },
-    }));
-  },
-  resetWorkspaceExecution: () => {
-    set({ workspaceExecution: INITIAL_WORKSPACE_EXECUTION });
-  },
 }), {
-  name: 'codebase-client-store',
+  name: APP_STORE_STORAGE_KEY,
   storage: createJSONStorage(() => createDeduplicatedLocalStorage()),
   partialize: (state) => ({
     user: state.user,
-    submissions: state.submissions,
     drafts: state.drafts,
     languages: state.languages,
     customTemplates: state.customTemplates,
@@ -315,6 +351,21 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     activeContest: state.activeContest,
     preferences: state.preferences,
   }),
+  merge: (persistedState, currentState) => {
+    const safePersisted =
+      persistedState && typeof persistedState === 'object'
+        ? { ...(persistedState as Record<string, unknown>) }
+        : {};
+    delete safePersisted.submissions;
+    delete safePersisted.workspaceExecution;
+    const persistedSubmissions = loadPersistedSubmissions();
+    const submissions = mergeSubmissions(currentState.submissions, persistedSubmissions);
+    return {
+      ...currentState,
+      ...(safePersisted as Partial<AppState>),
+      submissions,
+    };
+  },
 }));
 
 export const getDraft = (problemId: string, language: Language) => {

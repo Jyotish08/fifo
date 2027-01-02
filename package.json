@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "npx esbuild src/store/useAppStore.test.ts --bundle --platform=node --format=esm --outfile=/tmp/fifo-store.test.mjs && node --test /tmp/fifo-store.test.mjs"
   },
   "dependencies": {
     "@codemirror/lang-cpp": "^6.0.3",
