@@ -45,8 +45,10 @@ const EditorPane = memo(function EditorPane({
   const template = customTemplate ?? getStarterTemplate(language, isMultiTest);
   const currentKey = draftKey(problemId, language);
   const storeCode = useAppStore((s) => s.drafts[currentKey]) ?? template;
+  const draftSyncError = useAppStore((s) => s.draftSyncErrors[currentKey]);
+  const draftSyncing = useAppStore((s) => Boolean(s.draftSyncing[currentKey]));
   const vimOn = useAppStore((s) => s.preferences.vimEnabled);
-  const { updateDraft, setLanguage, updatePreferences } = useAppStore.getState();
+  const { updateDraft, setLanguage, updatePreferences, retryDraftSync } = useAppStore.getState();
 
   const [localDraft, setLocalDraft] = useState<{ key: string; value: string } | null>(null);
   const [saved, setSaved] = useState(true);
@@ -174,15 +176,37 @@ const EditorPane = memo(function EditorPane({
               label="Vim"
             />
             <span className="hidden h-4 w-px bg-[var(--border)] @[480px]:block" />
-            <span
-              role="status"
-              aria-label={saved ? 'Saved' : 'Saving'}
-              title={saved ? 'Saved' : 'Saving…'}
-              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]"
-            >
-              <span className={`h-1.5 w-1.5 rounded-full transition-colors ${saved ? 'bg-[var(--positive)]' : 'bg-[var(--warning)]'}`} />
-              <span className="hidden @[480px]:inline">{saved ? 'Saved' : 'Saving…'}</span>
-            </span>
+            {draftSyncError && saved && !draftSyncing ? (
+              <button
+                type="button"
+                role="status"
+                onClick={() => void retryDraftSync(problemId, language)}
+                aria-label={`Sync failed: ${draftSyncError.message}. Click to retry.`}
+                title={`${draftSyncError.message} — Click to retry`}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-1.5 py-0.5 text-[11.5px] text-[var(--negative)] transition hover:bg-[var(--negative-soft)]"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--negative)]" />
+                <span className="hidden @[480px]:inline">
+                  {draftSyncError.status === 413 ? 'Draft too large' : 'Sync failed · Retry'}
+                </span>
+              </button>
+            ) : (
+              <span
+                role="status"
+                aria-label={saved && !draftSyncing ? 'Saved' : 'Saving'}
+                title={saved && !draftSyncing ? 'Saved' : 'Saving…'}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11.5px] text-[var(--text-muted)]"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full transition-colors ${
+                    saved && !draftSyncing ? 'bg-[var(--positive)]' : 'bg-[var(--warning)]'
+                  }`}
+                />
+                <span className="hidden @[480px]:inline">
+                  {saved && !draftSyncing ? 'Saved' : 'Saving…'}
+                </span>
+              </span>
+            )}
             <Button
               size="sm"
               variant="ghost"

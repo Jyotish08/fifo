@@ -3,7 +3,9 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
 import type { Language, Submission, Verdict } from '../data/types';
 import { templates } from '../data/templates';
 import {
+  fetchProblemDrafts,
   fetchRemoteState,
+  pushRemoteDraft,
   pushRemoteState,
   pushRemoteSubmission,
   syncGoogleUser,
@@ -43,6 +45,12 @@ export interface GoogleUser {
   name: string;
   email: string;
   picture?: string;
+}
+
+export interface SyncErrorInfo {
+  status?: number;
+  message: string;
+  updatedAt: number;
 }
 
 export type WorkspaceExecutionStatus = 'idle' | 'running' | 'submitting';
@@ -112,7 +120,13 @@ interface AppState {
   activeContest: ContestSession | null;
   preferences: Preferences;
   workspaceExecution: WorkspaceExecutionState;
+  stateSyncError: SyncErrorInfo | null;
+  draftSyncErrors: Record<string, SyncErrorInfo>;
+  draftSyncing: Record<string, boolean>;
   hydrateFromCloud: () => Promise<void>;
+  hydrateProblemDrafts: (problemId: string) => Promise<void>;
+  retryDraftSync: (problemId: string, language: Language) => Promise<void>;
+  retryStateSync: () => Promise<void>;
   setUser: (user: GoogleUser | null) => void;
   signOut: () => void;
   updateDraft: (problemId: string, language: Language, code: string) => void;
@@ -136,22 +150,195 @@ interface AppState {
 
 export const draftKey = (problemId: string, language: Language) => `${problemId}:${language}`;
 
-let syncTimer: number | undefined;
+const SYNC_DEBOUNCE_MS = 600;
 
-function scheduleStateSync(getState: () => AppState) {
-  if (typeof window === 'undefined') return;
-  if (syncTimer) window.clearTimeout(syncTimer);
-  syncTimer = window.setTimeout(() => {
-    const state = getState();
-    void pushRemoteState(state.user, {
-      drafts: state.drafts,
+let stateSyncTimer: ReturnType<typeof setTimeout> | undefined;
+let stateSyncController: AbortController | null = null;
+let stateSyncSeq = 0;
+
+const draftSyncTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const draftSyncControllers = new Map<string, AbortController>();
+const draftSyncSeqs = new Map<string, number>();
+const draftUpdatedAt = new Map<string, number>();
+const localDraftRevisions = new Map<string, number>();
+const dirtyDraftKeys = new Set<string>();
+
+let problemDraftsController: AbortController | null = null;
+let problemDraftsSeq = 0;
+
+function clearAllSyncInternals() {
+  if (stateSyncTimer !== undefined) {
+    clearTimeout(stateSyncTimer);
+    stateSyncTimer = undefined;
+  }
+  stateSyncController?.abort();
+  stateSyncController = null;
+  stateSyncSeq += 1;
+
+  for (const timer of draftSyncTimers.values()) {
+    clearTimeout(timer);
+  }
+  draftSyncTimers.clear();
+  for (const controller of draftSyncControllers.values()) {
+    controller.abort();
+  }
+  draftSyncControllers.clear();
+  draftSyncSeqs.clear();
+  draftUpdatedAt.clear();
+  localDraftRevisions.clear();
+  dirtyDraftKeys.clear();
+
+  problemDraftsController?.abort();
+  problemDraftsController = null;
+  problemDraftsSeq += 1;
+}
+
+export function __resetSyncInternalsForTesting() {
+  clearAllSyncInternals();
+}
+
+type StoreSet = (
+  partial: Partial<AppState> | ((state: AppState) => Partial<AppState>),
+) => void;
+
+async function executeStateSync(getState: () => AppState, setState: StoreSet): Promise<void> {
+  stateSyncController?.abort();
+  const controller = new AbortController();
+  stateSyncController = controller;
+  const seq = ++stateSyncSeq;
+
+  const state = getState();
+  const result = await pushRemoteState(
+    state.user,
+    {
       languages: state.languages,
       customTemplates: state.customTemplates,
       registeredContests: state.registeredContests,
       activeContest: state.activeContest,
       preferences: state.preferences,
+    },
+    { signal: controller.signal },
+  );
+
+  if (seq !== stateSyncSeq || result.aborted) return;
+
+  if (result.ok) {
+    if (getState().stateSyncError !== null) {
+      setState({ stateSyncError: null });
+    }
+    return;
+  }
+
+  setState({
+    stateSyncError: {
+      status: result.status,
+      message: result.error ?? 'Failed to sync settings',
+      updatedAt: Date.now(),
+    },
+  });
+}
+
+function scheduleStateSync(getState: () => AppState, setState: StoreSet) {
+  if (typeof globalThis.fetch !== 'function') return;
+  if (stateSyncTimer !== undefined) clearTimeout(stateSyncTimer);
+  stateSyncTimer = setTimeout(() => {
+    stateSyncTimer = undefined;
+    void executeStateSync(getState, setState);
+  }, SYNC_DEBOUNCE_MS);
+}
+
+async function executeDraftSync(
+  getState: () => AppState,
+  setState: StoreSet,
+  problemId: string,
+  language: Language,
+): Promise<void> {
+  const key = draftKey(problemId, language);
+  const state = getState();
+  const code = state.drafts[key];
+  if (typeof code !== 'string') return;
+
+  draftSyncControllers.get(key)?.abort();
+  const controller = new AbortController();
+  draftSyncControllers.set(key, controller);
+
+  const seq = (draftSyncSeqs.get(key) ?? 0) + 1;
+  draftSyncSeqs.set(key, seq);
+
+  const editRevisionAtStart = localDraftRevisions.get(key) ?? 0;
+  const prevTs = draftUpdatedAt.get(key) ?? 0;
+  const updatedAt = Math.max(Date.now(), prevTs + 1);
+  draftUpdatedAt.set(key, updatedAt);
+
+  setState((s) => ({
+    draftSyncing: { ...s.draftSyncing, [key]: true },
+  }));
+
+  const result = await pushRemoteDraft(
+    state.user,
+    {
+      draftKey: key,
+      problemId,
+      language,
+      code,
+      updatedAt,
+    },
+    { signal: controller.signal },
+  );
+
+  if (draftSyncSeqs.get(key) !== seq || result.aborted) return;
+
+  if (result.ok) {
+    if ((localDraftRevisions.get(key) ?? 0) === editRevisionAtStart) {
+      dirtyDraftKeys.delete(key);
+    }
+    setState((s) => {
+      const nextSyncing = { ...s.draftSyncing };
+      delete nextSyncing[key];
+      if (!(key in s.draftSyncErrors)) {
+        return { draftSyncing: nextSyncing };
+      }
+      const nextErrors = { ...s.draftSyncErrors };
+      delete nextErrors[key];
+      return { draftSyncing: nextSyncing, draftSyncErrors: nextErrors };
     });
-  }, 600);
+    return;
+  }
+
+  setState((s) => {
+    const nextSyncing = { ...s.draftSyncing };
+    delete nextSyncing[key];
+    return {
+      draftSyncing: nextSyncing,
+      draftSyncErrors: {
+        ...s.draftSyncErrors,
+        [key]: {
+          status: result.status,
+          message: result.error ?? 'Failed to sync draft',
+          updatedAt: Date.now(),
+        },
+      },
+    };
+  });
+}
+
+function scheduleDraftSync(
+  getState: () => AppState,
+  setState: StoreSet,
+  problemId: string,
+  language: Language,
+) {
+  if (typeof globalThis.fetch !== 'function') return;
+  const key = draftKey(problemId, language);
+  const existingTimer = draftSyncTimers.get(key);
+  if (existingTimer !== undefined) {
+    clearTimeout(existingTimer);
+  }
+  const timer = setTimeout(() => {
+    draftSyncTimers.delete(key);
+    void executeDraftSync(getState, setState, problemId, language);
+  }, SYNC_DEBOUNCE_MS);
+  draftSyncTimers.set(key, timer);
 }
 
 export const useAppStore = create<AppState>()(persist((set, get) => ({
@@ -164,6 +351,9 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   activeContest: null,
   preferences: { defaultLanguage: 'C++20', vimEnabled: false, verdictMode: 'Practice Assist' },
   workspaceExecution: INITIAL_WORKSPACE_EXECUTION,
+  stateSyncError: null,
+  draftSyncErrors: {},
+  draftSyncing: {},
   hydrateFromCloud: async () => {
     const current = get();
     // Clean any legacy seeded submissions immediately even if offline
@@ -183,7 +373,6 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       }
       return {
         submissions: mergedSubmissions,
-        drafts: { ...state.drafts, ...remote.state.drafts },
         languages: { ...state.languages, ...remote.state.languages },
         customTemplates: { ...state.customTemplates, ...remote.state.customTemplates },
         registeredContests: Array.from(
@@ -194,22 +383,95 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
       };
     });
   },
+  hydrateProblemDrafts: async (problemId) => {
+    const trimmed = problemId.trim();
+    if (!trimmed) return;
+
+    problemDraftsController?.abort();
+    const controller = new AbortController();
+    problemDraftsController = controller;
+    const seq = ++problemDraftsSeq;
+
+    const prefix = `${trimmed}:`;
+    const revisionsBeforeFetch = new Map<string, number>();
+    for (const [key, rev] of localDraftRevisions.entries()) {
+      if (key.startsWith(prefix)) {
+        revisionsBeforeFetch.set(key, rev);
+      }
+    }
+
+    const remote = await fetchProblemDrafts(get().user, trimmed, { signal: controller.signal });
+    if (!remote || seq !== problemDraftsSeq || controller.signal.aborted) return;
+
+    const entries = Object.entries(remote.drafts);
+    if (entries.length === 0) return;
+
+    set((state) => {
+      let changed = false;
+      const nextDrafts = { ...state.drafts };
+      for (const [key, code] of entries) {
+        if (!key.startsWith(prefix) || typeof code !== 'string') continue;
+        // Never overwrite unsaved local edits made before or during the lazy fetch
+        if (dirtyDraftKeys.has(key)) continue;
+        if ((localDraftRevisions.get(key) ?? 0) !== (revisionsBeforeFetch.get(key) ?? 0)) continue;
+        if (nextDrafts[key] !== code) {
+          nextDrafts[key] = code;
+          changed = true;
+        }
+      }
+      return changed ? { drafts: nextDrafts } : {};
+    });
+  },
+  retryDraftSync: async (problemId, language) => {
+    const key = draftKey(problemId, language);
+    const existingTimer = draftSyncTimers.get(key);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      draftSyncTimers.delete(key);
+    }
+    await executeDraftSync(get, set, problemId, language);
+  },
+  retryStateSync: async () => {
+    if (stateSyncTimer !== undefined) {
+      clearTimeout(stateSyncTimer);
+      stateSyncTimer = undefined;
+    }
+    await executeStateSync(get, set);
+  },
   setUser: (user) => {
-    set({ user });
+    if (get().user?.sub !== user?.sub) {
+      clearAllSyncInternals();
+      set({ user, stateSyncError: null, draftSyncErrors: {}, draftSyncing: {} });
+    } else {
+      set({ user });
+    }
     if (user) {
       void syncGoogleUser(user).then(() => get().hydrateFromCloud());
     }
   },
-  signOut: () => set({ user: null }),
+  signOut: () => {
+    clearAllSyncInternals();
+    set({ user: null, stateSyncError: null, draftSyncErrors: {}, draftSyncing: {} });
+  },
   updateDraft: (problemId, language, code) => {
-    set((state) => ({
-      drafts: { ...state.drafts, [draftKey(problemId, language)]: code },
-    }));
-    scheduleStateSync(get);
+    const key = draftKey(problemId, language);
+    localDraftRevisions.set(key, (localDraftRevisions.get(key) ?? 0) + 1);
+    dirtyDraftKeys.add(key);
+    set((state) => {
+      const nextErrors =
+        key in state.draftSyncErrors
+          ? Object.fromEntries(Object.entries(state.draftSyncErrors).filter(([k]) => k !== key))
+          : state.draftSyncErrors;
+      return {
+        drafts: { ...state.drafts, [key]: code },
+        ...(nextErrors !== state.draftSyncErrors ? { draftSyncErrors: nextErrors } : {}),
+      };
+    });
+    scheduleDraftSync(get, set, problemId, language);
   },
   setLanguage: (problemId, language) => {
     set((state) => ({ languages: { ...state.languages, [problemId]: language } }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   addSubmission: (payload) => {
     const submission: Submission = {
@@ -228,33 +490,33 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
         ? state.registeredContests.filter((id) => id !== contestId)
         : [...state.registeredContests, contestId],
     }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   startContest: (id, durationMinutes, virtual, strict) => {
     set({
       activeContest: { id, endAt: Date.now() + durationMinutes * 60_000, virtual, strict },
     });
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   clearContest: () => {
     set({ activeContest: null });
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   updatePreferences: (preferences) => {
     set((state) => ({ preferences: { ...state.preferences, ...preferences } }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   updateTemplate: (language, template) => {
     set((state) => ({ customTemplates: { ...state.customTemplates, [language]: template } }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   toggleVim: () => {
     set((state) => ({ preferences: { ...state.preferences, vimEnabled: !state.preferences.vimEnabled } }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   setVerdictMode: (mode) => {
     set((state) => ({ preferences: { ...state.preferences, verdictMode: mode } }));
-    scheduleStateSync(get);
+    scheduleStateSync(get, set);
   },
   startWorkspaceExecution: (mode, totalCases = 0) => {
     const outcomes: WorkspaceCaseOutcome[] =
