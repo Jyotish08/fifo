@@ -7,7 +7,12 @@ import { useAppStore, type VerdictMode } from '../store/useAppStore';
 import { Avatar, Button, CheckerBadge, Logo, Popover, RatingText, Select, Toggle } from './primitives';
 import { CommandPalette } from './CommandPalette';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import { fetchProblemDetail, type RemoteProblemDetail } from '../utils/api';
+import {
+  fetchProblemDetail,
+  getCachedProblemDetail,
+  prefetchProblemDetail,
+  type RemoteProblemDetail,
+} from '../utils/api';
 import { buildWorkspaceProblemPath, matchWorkspaceRoute } from '../utils/workspaceRoute';
 
 export type WorkspaceProblem = Problem & {
@@ -497,17 +502,26 @@ export function AppLayout() {
     [activeProblemId],
   );
 
+  const cachedDetail = useMemo(
+    () => (activeProblemId ? getCachedProblemDetail(activeProblemId) : null),
+    [activeProblemId],
+  );
+  const cachedRemoteProblem = useMemo(
+    () => (cachedDetail ? toWorkspaceProblem(cachedDetail) : null),
+    [cachedDetail],
+  );
+
   const [fetchState, setFetchState] = useState<{
     problemId: string | null;
     remoteProblem: WorkspaceProblem | null;
     loading: boolean;
     error: string | null;
-  }>({
-    problemId: null,
-    remoteProblem: null,
-    loading: false,
+  }>(() => ({
+    problemId: activeProblemId,
+    remoteProblem: cachedRemoteProblem,
+    loading: activeProblemId ? !cachedRemoteProblem && !seedProblem : false,
     error: null,
-  });
+  }));
   const requestSeqRef = useRef(0);
 
   useEffect(() => {
@@ -519,6 +533,34 @@ export function AppLayout() {
         loading: false,
         error: null,
       });
+      return;
+    }
+
+    const prefetchNeighbors = (detail: RemoteProblemDetail | null) => {
+      if (activeContestId) {
+        const contest = contests.find((entry) => entry.id === activeContestId) ?? null;
+        const contestIndex = contest ? contest.problemIds.indexOf(activeProblemId) : -1;
+        if (contest && contestIndex >= 0) {
+          if (contestIndex > 0) prefetchProblemDetail(contest.problemIds[contestIndex - 1]);
+          if (contestIndex < contest.problemIds.length - 1) {
+            prefetchProblemDetail(contest.problemIds[contestIndex + 1]);
+          }
+          return;
+        }
+      }
+      if (detail?.prevId) prefetchProblemDetail(detail.prevId);
+      if (detail?.nextId) prefetchProblemDetail(detail.nextId);
+    };
+
+    const cached = getCachedProblemDetail(activeProblemId);
+    if (cached) {
+      setFetchState({
+        problemId: activeProblemId,
+        remoteProblem: toWorkspaceProblem(cached),
+        loading: false,
+        error: null,
+      });
+      prefetchNeighbors(cached);
       return;
     }
 
@@ -539,6 +581,7 @@ export function AppLayout() {
           loading: false,
           error: null,
         });
+        prefetchNeighbors(detail);
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || requestSeqRef.current !== seq) return;
@@ -555,14 +598,18 @@ export function AppLayout() {
     return () => {
       controller.abort();
     };
-  }, [activeProblemId, seedProblem]);
+  }, [activeProblemId, activeContestId, seedProblem]);
 
   const isCurrentProblemState = fetchState.problemId === activeProblemId;
-  const remoteProblem = activeProblemId && isCurrentProblemState ? fetchState.remoteProblem : null;
+  const remoteProblem = activeProblemId
+    ? isCurrentProblemState
+      ? fetchState.remoteProblem
+      : cachedRemoteProblem
+    : null;
   const problemLoading = activeProblemId
     ? isCurrentProblemState
       ? fetchState.loading
-      : !seedProblem
+      : !cachedRemoteProblem && !seedProblem
     : false;
   const problemError = activeProblemId && isCurrentProblemState ? fetchState.error : null;
   const activeProblem: WorkspaceProblem | null = remoteProblem ?? seedProblem;

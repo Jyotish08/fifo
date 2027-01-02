@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowDown, ArrowUp, CornerDownLeft, Search, Terminal } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { fetchProblems, type RemoteProblemSummary } from '../utils/api';
+import { fetchProblems, getCachedProblems, type RemoteProblemSummary } from '../utils/api';
 
 interface PaletteItem {
   id: string;
@@ -30,17 +30,25 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   }, [open]);
 
   useEffect(() => {
-    if (!open || query.trim().startsWith('>')) return;
-    let active = true;
+    const trimmed = query.trim();
+    if (!open || trimmed.startsWith('>')) return;
+
+    const cached = getCachedProblems({ q: trimmed, limit: 7, page: 1 });
+    if (cached) {
+      setRemoteProblems(cached.items);
+      return;
+    }
+
+    const controller = new AbortController();
     const t = window.setTimeout(() => {
-      void fetchProblems({ q: query.trim(), limit: 7, page: 1 }).then((data) => {
-        if (!active || !data) return;
+      void fetchProblems({ q: trimmed, limit: 7, page: 1 }, { signal: controller.signal }).then((data) => {
+        if (controller.signal.aborted || !data) return;
         setRemoteProblems(data.items);
       });
     }, 120);
     return () => {
-      active = false;
       window.clearTimeout(t);
+      controller.abort();
     };
   }, [open, query]);
 

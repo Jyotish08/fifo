@@ -4,7 +4,12 @@ import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Search, 
 import { problems as fallbackProblems } from '../data/seed';
 import { useAppStore } from '../store/useAppStore';
 import { Button, CheckerBadge, Select, StatusIcon, Toggle } from '../components/primitives';
-import { fetchProblems, type RemoteProblemSummary } from '../utils/api';
+import {
+  fetchProblems,
+  getCachedProblems,
+  type ProblemsListResponse,
+  type RemoteProblemSummary,
+} from '../utils/api';
 
 type StatusFilter = 'All' | 'Solved' | 'Attempted' | 'Unseen';
 const PAGE_SIZE = 50;
@@ -59,6 +64,20 @@ function extractSetting(title: string, tags: string[], outputType: string): stri
   return `${(lastSpace > 20 ? slice.slice(0, lastSpace) : slice).trim()}…`;
 }
 
+function resolveRemoteCatalog(
+  data: ProblemsListResponse | null,
+  query: string,
+  outputType: string,
+): { items: RemoteProblemSummary[] | null; total: number } {
+  if (data && data.total > 0) {
+    return { items: data.items, total: data.total };
+  }
+  if (data && (query || outputType !== 'All')) {
+    return { items: [], total: 0 };
+  }
+  return { items: null, total: 0 };
+}
+
 export default function ProblemsetPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const submissions = useAppStore((state) => state.submissions);
@@ -69,11 +88,16 @@ export default function ProblemsetPage() {
   const page = Math.max(1, Number.parseInt(searchParams.get('page') || '1', 10) || 1);
   const showContext = searchParams.get('setting') === '1';
 
+  const initialCached = getCachedProblems({ q: query, outputType, page, limit: PAGE_SIZE });
+  const initialResolved = initialCached ? resolveRemoteCatalog(initialCached, query, outputType) : null;
+
   const [queryInput, setQueryInput] = useState(query);
   const [pageInput, setPageInput] = useState(String(page));
-  const [remoteItems, setRemoteItems] = useState<RemoteProblemSummary[] | null>(null);
-  const [remoteTotal, setRemoteTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [remoteItems, setRemoteItems] = useState<RemoteProblemSummary[] | null>(
+    () => initialResolved?.items ?? null,
+  );
+  const [remoteTotal, setRemoteTotal] = useState(() => initialResolved?.total ?? 0);
+  const [loading, setLoading] = useState(() => !initialCached);
 
   const updateParams = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams);
@@ -108,24 +132,29 @@ export default function ProblemsetPage() {
   }, [queryInput]);
 
   useEffect(() => {
-    let active = true;
+    const cached = getCachedProblems({ q: query, outputType, page, limit: PAGE_SIZE });
+    if (cached) {
+      const resolved = resolveRemoteCatalog(cached, query, outputType);
+      setRemoteItems(resolved.items);
+      setRemoteTotal(resolved.total);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setLoading(true);
-    void fetchProblems({ q: query, outputType, page, limit: PAGE_SIZE }).then((data) => {
-      if (!active) return;
-      if (data && data.total > 0) {
-        setRemoteItems(data.items);
-        setRemoteTotal(data.total);
-      } else if (data && (query || outputType !== 'All')) {
-        setRemoteItems([]);
-        setRemoteTotal(0);
-      } else {
-        setRemoteItems(null);
-        setRemoteTotal(0);
-      }
+    void fetchProblems(
+      { q: query, outputType, page, limit: PAGE_SIZE },
+      { signal: controller.signal },
+    ).then((data) => {
+      if (controller.signal.aborted) return;
+      const resolved = resolveRemoteCatalog(data, query, outputType);
+      setRemoteItems(resolved.items);
+      setRemoteTotal(resolved.total);
       setLoading(false);
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [query, outputType, page]);
 
