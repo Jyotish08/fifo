@@ -108,10 +108,13 @@ export default function ProblemsetPage() {
   }, [queryInput]);
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     setLoading(true);
-    void fetchProblems({ q: query, outputType, page, limit: PAGE_SIZE }).then((data) => {
-      if (!active) return;
+    void fetchProblems(
+      { q: query, outputType, page, limit: PAGE_SIZE },
+      { signal: controller.signal },
+    ).then((data) => {
+      if (controller.signal.aborted) return;
       if (data && data.total > 0) {
         setRemoteItems(data.items);
         setRemoteTotal(data.total);
@@ -125,7 +128,7 @@ export default function ProblemsetPage() {
       setLoading(false);
     });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [query, outputType, page]);
 
