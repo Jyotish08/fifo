@@ -144,6 +144,7 @@ export default function WorkspacePage() {
   const activeContest = useAppStore((state) => state.activeContest);
   const preferences = useAppStore((state) => state.preferences);
   const updateDraft = useAppStore((state) => state.updateDraft);
+  const hydrateProblemDrafts = useAppStore((state) => state.hydrateProblemDrafts);
   const setLanguage = useAppStore((state) => state.setLanguage);
   const addSubmission = useAppStore((state) => state.addSubmission);
   const workspaceExecution = useAppStore((state) => state.workspaceExecution);
@@ -204,6 +205,10 @@ export default function WorkspacePage() {
     setSelectedCaseKey(validSamples.length > 0 ? 'sample-0' : 'custom-empty');
     setRunResult(null);
   }, [problem.id, remoteProblem?.id, resetWorkspaceExecution]);
+
+  useEffect(() => {
+    void hydrateProblemDrafts(problem.id);
+  }, [problem.id, user?.sub, hydrateProblemDrafts]);
 
   useEffect(() => {
     return () => {

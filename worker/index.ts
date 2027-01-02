@@ -23,6 +23,13 @@ interface StatePayload {
   preferences?: { defaultLanguage?: string; vimEnabled?: boolean; verdictMode?: string };
 }
 
+interface DraftPayload {
+  problemId?: string;
+  language?: string;
+  code?: string;
+  updatedAt?: number;
+}
+
 interface SubmissionPayload {
   id: string;
   problemId: string;
@@ -56,6 +63,7 @@ interface ProblemRow {
   sort_order: number;
 }
 
+const MAX_CODE_LENGTH = 200_000;
 const VALID_LANGUAGES = new Set(['C++20', 'Python 3', 'Rust', 'Java 21']);
 const VALID_VERDICTS = new Set([
   'Accepted',
@@ -486,13 +494,12 @@ export default {
         if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
 
         const stateRow = await env.DB.prepare(
-          `SELECT drafts_json, languages_json, custom_templates_json,
+          `SELECT languages_json, custom_templates_json,
                   registered_contests_json, active_contest_json, preferences_json, updated_at
            FROM user_state WHERE user_sub = ?1`,
         )
           .bind(userSub)
           .first<{
-            drafts_json: string;
             languages_json: string;
             custom_templates_json: string;
             registered_contests_json: string;
@@ -544,7 +551,6 @@ export default {
 
         const state = stateRow
           ? {
-              drafts: safeJsonParse<Record<string, string>>(stateRow.drafts_json, {}),
               languages: safeJsonParse<Record<string, string>>(stateRow.languages_json, {}),
               customTemplates: safeJsonParse<Record<string, string>>(stateRow.custom_templates_json, {}),
               registeredContests: safeJsonParse<string[]>(stateRow.registered_contests_json, []),
@@ -561,27 +567,27 @@ export default {
         const userSub = getUserSub(request);
         if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
 
+        // Ignore legacy `body.drafts` if sent by stale browser tabs so rollout stays backward compatible
+        // without overwriting `user_state.drafts_json`.
         const body = (await request.json()) as StatePayload;
-        const rawDrafts = JSON.stringify(body.drafts ?? {});
         const rawLanguages = JSON.stringify(body.languages ?? {});
         const rawTemplates = JSON.stringify(body.customTemplates ?? {});
         const rawContests = JSON.stringify(body.registeredContests ?? []);
         const rawActive = body.activeContest ? JSON.stringify(body.activeContest) : null;
         const rawPrefs = JSON.stringify(body.preferences ?? {});
 
-        if (rawDrafts.length > 500_000 || rawTemplates.length > 200_000) {
+        if (rawTemplates.length > MAX_CODE_LENGTH) {
           return json({ error: 'State payload too large' }, 413);
         }
 
         const now = Date.now();
         await env.DB.prepare(
           `INSERT INTO user_state (
-             user_sub, drafts_json, languages_json, custom_templates_json,
+             user_sub, languages_json, custom_templates_json,
              registered_contests_json, active_contest_json, preferences_json, updated_at
            )
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
            ON CONFLICT(user_sub) DO UPDATE SET
-             drafts_json = excluded.drafts_json,
              languages_json = excluded.languages_json,
              custom_templates_json = excluded.custom_templates_json,
              registered_contests_json = excluded.registered_contests_json,
@@ -589,10 +595,140 @@ export default {
              preferences_json = excluded.preferences_json,
              updated_at = excluded.updated_at`,
         )
-          .bind(userSub, rawDrafts, rawLanguages, rawTemplates, rawContests, rawActive, rawPrefs, now)
+          .bind(userSub, rawLanguages, rawTemplates, rawContests, rawActive, rawPrefs, now)
           .run();
 
         return json({ ok: true, updatedAt: now });
+      }
+
+      if (pathname === '/api/drafts' && request.method === 'GET') {
+        const userSub = getUserSub(request);
+        if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
+
+        const problemId = (url.searchParams.get('problemId') ?? '').trim();
+        if (!problemId || problemId.length > 80) {
+          return json({ error: 'Missing or invalid problemId query parameter' }, 400);
+        }
+
+        const rowsRes = await env.DB.prepare(
+          `SELECT draft_key, language, code, updated_at
+           FROM user_drafts
+           WHERE user_sub = ?1 AND problem_id = ?2`,
+        )
+          .bind(userSub, problemId)
+          .all<{
+            draft_key: string;
+            language: string;
+            code: string;
+            updated_at: number;
+          }>();
+
+        const drafts: Record<string, string> = {};
+        for (const row of rowsRes.results ?? []) {
+          drafts[row.draft_key] = row.code;
+        }
+
+        // Legacy fallback: read drafts for this problem from user_state.drafts_json if present
+        // and backfill them into user_drafts without overwriting newer normalized rows.
+        const legacyRow = await env.DB.prepare(
+          `SELECT drafts_json, updated_at
+           FROM user_state
+           WHERE user_sub = ?1 AND drafts_json IS NOT NULL AND drafts_json != '{}'`,
+        )
+          .bind(userSub)
+          .first<{ drafts_json: string; updated_at: number }>();
+
+        if (legacyRow?.drafts_json) {
+          const legacyDrafts = safeJsonParse<Record<string, unknown>>(legacyRow.drafts_json, {});
+          const prefix = `${problemId}:`;
+          const legacyUpdatedAt =
+            typeof legacyRow.updated_at === 'number' && Number.isFinite(legacyRow.updated_at)
+              ? legacyRow.updated_at
+              : Date.now();
+
+          for (const [key, value] of Object.entries(legacyDrafts)) {
+            if (!key.startsWith(prefix) || typeof value !== 'string' || key in drafts) continue;
+            const language = key.slice(prefix.length);
+            if (!VALID_LANGUAGES.has(language)) continue;
+            drafts[key] = value;
+            await env.DB.prepare(
+              `INSERT INTO user_drafts (user_sub, draft_key, problem_id, language, code, updated_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+               ON CONFLICT(user_sub, draft_key) DO NOTHING`,
+            )
+              .bind(userSub, key, problemId, language, value, legacyUpdatedAt)
+              .run();
+          }
+        }
+
+        return json({ problemId, drafts });
+      }
+
+      if ((pathname === '/api/drafts' || pathname.startsWith('/api/drafts/')) && request.method === 'PUT') {
+        const userSub = getUserSub(request);
+        if (!userSub) return json({ error: 'Missing or invalid X-User-Id header' }, 400);
+
+        let pathKey: string | null = null;
+        if (pathname.startsWith('/api/drafts/')) {
+          try {
+            pathKey = decodeURIComponent(pathname.slice('/api/drafts/'.length)).trim();
+          } catch {
+            return json({ error: 'Invalid draft key encoding' }, 400);
+          }
+          if (!pathKey || pathKey.length > 120) {
+            return json({ error: 'Invalid draft key' }, 400);
+          }
+        }
+
+        const body = (await request.json()) as DraftPayload;
+        let problemId = typeof body.problemId === 'string' ? body.problemId.trim() : '';
+        let language = typeof body.language === 'string' ? body.language.trim() : '';
+
+        if ((!problemId || !language) && pathKey) {
+          const sep = pathKey.lastIndexOf(':');
+          if (sep > 0) {
+            if (!problemId) problemId = pathKey.slice(0, sep).trim();
+            if (!language) language = pathKey.slice(sep + 1).trim();
+          }
+        }
+
+        if (!problemId || problemId.length > 80) {
+          return json({ error: 'Invalid problemId' }, 400);
+        }
+        if (!VALID_LANGUAGES.has(language)) {
+          return json({ error: 'Invalid language' }, 400);
+        }
+
+        const resolvedKey = `${problemId}:${language}`;
+        if (pathKey && pathKey !== resolvedKey) {
+          return json({ error: 'Draft key does not match problemId and language' }, 400);
+        }
+        if (typeof body.code !== 'string') {
+          return json({ error: 'Invalid draft code' }, 400);
+        }
+        if (body.code.length > MAX_CODE_LENGTH) {
+          return json({ error: 'Draft code exceeds maximum size.' }, 413);
+        }
+
+        const updatedAt =
+          typeof body.updatedAt === 'number' && Number.isFinite(body.updatedAt) && body.updatedAt > 0
+            ? Math.floor(body.updatedAt)
+            : Date.now();
+
+        await env.DB.prepare(
+          `INSERT INTO user_drafts (user_sub, draft_key, problem_id, language, code, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+           ON CONFLICT(user_sub, draft_key) DO UPDATE SET
+             problem_id = excluded.problem_id,
+             language = excluded.language,
+             code = excluded.code,
+             updated_at = excluded.updated_at
+           WHERE excluded.updated_at >= user_drafts.updated_at`,
+        )
+          .bind(userSub, resolvedKey, problemId, language, body.code, updatedAt)
+          .run();
+
+        return json({ ok: true, draftKey: resolvedKey, problemId, language, updatedAt });
       }
 
       if (pathname === '/api/submissions' && request.method === 'GET') {

@@ -21,13 +21,51 @@ export function getActiveUserId(user: GoogleUser | null): string {
 }
 
 export interface RemoteUserState {
-  drafts: Record<string, string>;
   languages: Record<string, Language>;
   customTemplates: Partial<Record<Language, string>>;
   registeredContests: string[];
   activeContest: { id: string; endAt: number; virtual: boolean; strict: boolean } | null;
   preferences: Partial<Preferences>;
   updatedAt?: number;
+}
+
+export interface SyncResult {
+  ok: boolean;
+  aborted?: boolean;
+  status?: number;
+  error?: string;
+}
+
+export interface RemoteDraftPayload {
+  draftKey: string;
+  problemId: string;
+  language: Language;
+  code: string;
+  updatedAt: number;
+}
+
+function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'AbortError',
+  );
+}
+
+async function readErrorMessage(res: Response, fallback: string): Promise<string> {
+  try {
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType.includes('application/json')) {
+      const data = (await res.json()) as { error?: string };
+      if (typeof data.error === 'string' && data.error.trim()) {
+        return data.error.trim();
+      }
+    }
+  } catch {
+    // Ignore JSON parse error on non-JSON error responses
+  }
+  return fallback;
 }
 
 export async function syncGoogleUser(user: GoogleUser): Promise<void> {
@@ -51,6 +89,8 @@ export async function fetchRemoteState(user: GoogleUser | null): Promise<{
       headers: { 'X-User-Id': getActiveUserId(user) },
     });
     if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType && !contentType.includes('application/json')) return null;
     return (await res.json()) as { state: RemoteUserState | null; submissions: Submission[] };
   } catch {
     return null;
@@ -60,18 +100,94 @@ export async function fetchRemoteState(user: GoogleUser | null): Promise<{
 export async function pushRemoteState(
   user: GoogleUser | null,
   payload: Omit<RemoteUserState, 'updatedAt'>,
-): Promise<void> {
+  options?: { signal?: AbortSignal },
+): Promise<SyncResult> {
   try {
-    await fetch('/api/state', {
+    const res = await fetch('/api/state', {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
         'X-User-Id': getActiveUserId(user),
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        languages: payload.languages,
+        customTemplates: payload.customTemplates,
+        registeredContests: payload.registeredContests,
+        activeContest: payload.activeContest,
+        preferences: payload.preferences,
+      }),
+      signal: options?.signal,
     });
+    if (!res.ok) {
+      const error = await readErrorMessage(res, `Failed to sync settings (${res.status})`);
+      return { ok: false, status: res.status, error };
+    }
+    return { ok: true, status: res.status };
+  } catch (err) {
+    if (isAbortError(err)) {
+      return { ok: false, aborted: true };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error syncing settings',
+    };
+  }
+}
+
+export async function fetchProblemDrafts(
+  user: GoogleUser | null,
+  problemId: string,
+  options?: { signal?: AbortSignal },
+): Promise<{ drafts: Record<string, string> } | null> {
+  try {
+    const sp = new URLSearchParams({ problemId });
+    const res = await fetch(`/api/drafts?${sp.toString()}`, {
+      headers: { 'X-User-Id': getActiveUserId(user) },
+      signal: options?.signal,
+    });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') ?? '';
+    if (contentType && !contentType.includes('application/json')) return null;
+    const data = (await res.json()) as { drafts?: Record<string, string> };
+    return { drafts: data.drafts && typeof data.drafts === 'object' ? data.drafts : {} };
   } catch {
-    // Offline or local dev without Worker
+    return null;
+  }
+}
+
+export async function pushRemoteDraft(
+  user: GoogleUser | null,
+  payload: RemoteDraftPayload,
+  options?: { signal?: AbortSignal },
+): Promise<SyncResult> {
+  try {
+    const res = await fetch(`/api/drafts/${encodeURIComponent(payload.draftKey)}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-User-Id': getActiveUserId(user),
+      },
+      body: JSON.stringify({
+        problemId: payload.problemId,
+        language: payload.language,
+        code: payload.code,
+        updatedAt: payload.updatedAt,
+      }),
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      const error = await readErrorMessage(res, `Failed to sync draft (${res.status})`);
+      return { ok: false, status: res.status, error };
+    }
+    return { ok: true, status: res.status };
+  } catch (err) {
+    if (isAbortError(err)) {
+      return { ok: false, aborted: true };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Network error syncing draft',
+    };
   }
 }
 
