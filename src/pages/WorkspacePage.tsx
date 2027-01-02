@@ -10,6 +10,7 @@ import {
   Loader2,
   MessageSquare,
   Plus,
+  RotateCcw,
   Sparkles,
   Terminal,
   ThumbsUp,
@@ -27,7 +28,7 @@ import {
 } from '../store/useAppStore';
 import { Button, CheckerBadge, CodeViewer, VerdictBadge, timeAgo } from '../components/primitives';
 import type { OutletContextValue, WorkspaceProblem } from '../components/AppShell';
-import { executeCode } from '../utils/api';
+import { executeCode, fetchSubmissionDetail } from '../utils/api';
 import { ConstraintsList, MathProse } from '../utils/mathText';
 
 type WorkspaceTab = 'Statement' | 'Editorial' | 'Submissions' | 'Discuss / Hacks';
@@ -937,6 +938,48 @@ function WorkspaceSubmissions({
   expanded: string | null;
   toggleExpanded: (id: string) => void;
 }) {
+  const user = useAppStore((state) => state.user);
+  const submissionCodeById = useAppStore((state) => state.submissionCodeById);
+  const setSubmissionCode = useAppStore((state) => state.setSubmissionCode);
+  const [loadError, setLoadError] = useState<{ id: string; message: string } | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
+
+  const expandedCode = expanded ? submissionCodeById[expanded] : undefined;
+
+  useEffect(() => {
+    if (!expanded || expandedCode !== undefined) {
+      setLoadError((prev) => (prev && prev.id === expanded ? null : prev));
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    setLoadError((prev) => (prev && prev.id === expanded ? null : prev));
+
+    void fetchSubmissionDetail(user, expanded, { signal: controller.signal })
+      .then((detail) => {
+        if (!active) return;
+        if (detail) {
+          setSubmissionCode(expanded, detail.code);
+        } else {
+          setLoadError({ id: expanded, message: 'Source code for this submission could not be found.' });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setLoadError({
+          id: expanded,
+          message: error instanceof Error ? error.message : 'Failed to load submission code.',
+        });
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [expanded, expandedCode, user, setSubmissionCode, retryToken]);
+
   const items = submissions
     .filter((submission) => submission.problemId === problem.id)
     .sort((a, b) => b.createdAt - a.createdAt);
@@ -956,6 +999,8 @@ function WorkspaceSubmissions({
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--surface-0)]">
           {items.map((submission) => {
             const draft = useAppStore.getState().drafts[draftKey(problem.id, submission.language)] ?? '';
+            const code = submissionCodeById[submission.id];
+            const errorMsg = loadError?.id === submission.id ? loadError.message : null;
             return (
               <div key={submission.id}>
                 <button
@@ -978,7 +1023,25 @@ function WorkspaceSubmissions({
                   <div className="fade-in grid gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 xl:grid-cols-2">
                     <div>
                       <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">Submitted source</div>
-                      <CodeViewer code={submission.code} className="max-h-[220px] rounded-md border border-[var(--border)]" />
+                      {code !== undefined ? (
+                        <CodeViewer code={code} className="max-h-[220px] rounded-md border border-[var(--border)]" />
+                      ) : errorMsg !== null ? (
+                        <div className="flex h-[120px] flex-col items-center justify-center gap-2.5 rounded-md border border-[var(--border)] bg-[var(--canvas)] px-3 text-center">
+                          <span className="text-xs text-[var(--text-secondary)]">{errorMsg}</span>
+                          <Button
+                            size="sm"
+                            onClick={() => setRetryToken((count) => count + 1)}
+                            icon={<RotateCcw size={12} />}
+                          >
+                            Retry
+                          </Button>
+                        </div>
+                      ) : (
+                        <div className="flex h-[120px] flex-col items-center justify-center gap-2 rounded-md border border-[var(--border)] bg-[var(--canvas)] text-xs text-[var(--text-muted)]">
+                          <Loader2 size={14} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+                          <span>Loading source code…</span>
+                        </div>
+                      )}
                     </div>
                     <div>
                       <div className="mb-1.5 text-[10.5px] font-medium text-[var(--text-muted)]">Current editor</div>

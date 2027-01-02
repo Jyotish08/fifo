@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Settings, X } from 'lucide-react';
 import { languageOptions, templates as defaultTemplates } from '../data/templates';
-import type { Language, Submission } from '../data/types';
+import type { Language, SubmissionSummary } from '../data/types';
 import { stripLegacySeedSubmissions, useAppStore, type Preferences, type VerdictMode } from '../store/useAppStore';
 import { Avatar, Button, Select, Toggle, VerdictBadge, timeAgo } from '../components/primitives';
 
@@ -131,7 +131,7 @@ export default function ProfilePage() {
                 </div>
                 {verdictStats.map(([v, count]) => (
                   <div key={v} className="flex items-center justify-between text-xs">
-                    <VerdictBadge verdict={v as Submission['verdict']} compact />
+                    <VerdictBadge verdict={v as SubmissionSummary['verdict']} compact />
                     <span className="font-mono text-[11.5px] tabular-nums text-[var(--text-secondary)]">{count}</span>
                   </div>
                 ))}
@@ -204,7 +204,7 @@ function StatCard({ label, value, detail }: { label: string; value: string; deta
   );
 }
 
-function ActivityHeatmap({ submissions }: { submissions: Submission[] }) {
+function ActivityHeatmap({ submissions }: { submissions: SubmissionSummary[] }) {
   const [hovered, setHovered] = useState<{ date: string; count: number; x: number } | null>(null);
   const countsByDay = useMemo(() => {
     const map = new Map<string, number>();
