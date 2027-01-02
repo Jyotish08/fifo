@@ -1,4 +1,4 @@
-import type { Contest, DiscussThread, Problem, Submission } from './types';
+import type { Contest, DiscussThread, Problem, SubmissionDetail } from './types';
 
 type ProblemSpec = Omit<Problem, 'hints' | 'threads'> & { hintText?: [string, string, string] };
 
@@ -207,7 +207,7 @@ export const contests: Contest[] = [
 
 const localCode = `#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    ios::sync_with_stdio(false);\n    cin.tie(nullptr);\n    int w;\n    cin >> w;\n    cout << (w > 2 && w % 2 == 0 ? "YES" : "NO") << '\\n';\n}`;
 
-export const initialSubmissions: Submission[] = [
+export const initialSubmissions: SubmissionDetail[] = [
   { id: '248193820', problemId: '1001A', user: 'user_0x', language: 'C++20', verdict: 'Accepted', timeMs: 4, memoryMb: 1.2, code: localCode, createdAt: Date.now() - 1000 * 60 * 22, testCount: 24, compiler: 'g++ -O3 -std=c++20 -Wall -Wextra', mine: true },
   { id: '248192011', problemId: '1203D2', user: 'user_0x', language: 'Python 3', verdict: 'Accepted', timeMs: 120, memoryMb: 12.8, code: `s = input().strip()\nt = input().strip()\nleft = []\npos = 0\nfor c in t:\n    pos = s.index(c, pos)\n    left.append(pos)\n    pos += 1\nprint(len(s) - len(t))`, createdAt: Date.now() - 1000 * 60 * 54, testCount: 42, compiler: 'python3 -O', mine: true },
   { id: '248191142', problemId: '1542B', user: 'user_0x', language: 'C++20', verdict: 'Wrong Answer', timeMs: 32, memoryMb: 2.1, code: localCode.replace('int w;', 'int w; // TODO'), createdAt: Date.now() - 1000 * 60 * 134, testCount: 7, failedTest: 7, compiler: 'g++ -O3 -std=c++20 -Wall -Wextra', mine: true },

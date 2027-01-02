@@ -46,7 +46,7 @@ export interface Contest {
   problemIds: string[];
 }
 
-export interface Submission {
+export interface SubmissionSummary {
   id: string;
   problemId: string;
   user: string;
@@ -54,10 +54,13 @@ export interface Submission {
   verdict: Verdict;
   timeMs: number;
   memoryMb: number;
-  code: string;
   createdAt: number;
   testCount: number;
   failedTest?: number;
   compiler: string;
   mine: boolean;
+}
+
+export interface SubmissionDetail extends SubmissionSummary {
+  code: string;
 }

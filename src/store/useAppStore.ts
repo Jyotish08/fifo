@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
-import type { Language, Submission, Verdict } from '../data/types';
+import type { Language, SubmissionDetail, SubmissionSummary, Verdict } from '../data/types';
 import { templates } from '../data/templates';
 import {
   fetchRemoteState,
@@ -19,8 +19,15 @@ const LEGACY_SEED_SUBMISSION_IDS = new Set([
   '248187490',
 ]);
 
-export function stripLegacySeedSubmissions(list: Submission[]): Submission[] {
-  return list.filter((s) => !LEGACY_SEED_SUBMISSION_IDS.has(s.id));
+export function toSubmissionSummary(
+  submission: SubmissionSummary & { code?: unknown },
+): SubmissionSummary {
+  const { code: _code, ...summary } = submission;
+  return summary;
+}
+
+export function stripLegacySeedSubmissions(list: SubmissionSummary[]): SubmissionSummary[] {
+  return list.filter((s) => !LEGACY_SEED_SUBMISSION_IDS.has(s.id)).map(toSubmissionSummary);
 }
 
 export type VerdictMode = 'Practice Assist' | 'Contest Strict';
@@ -104,7 +111,8 @@ function createDeduplicatedLocalStorage(): StateStorage {
 
 interface AppState {
   user: GoogleUser | null;
-  submissions: Submission[];
+  submissions: SubmissionSummary[];
+  submissionCodeById: Record<string, string>;
   drafts: Record<string, string>;
   languages: Record<string, Language>;
   customTemplates: Partial<Record<Language, string>>;
@@ -117,7 +125,8 @@ interface AppState {
   signOut: () => void;
   updateDraft: (problemId: string, language: Language, code: string) => void;
   setLanguage: (problemId: string, language: Language) => void;
-  addSubmission: (submission: Omit<Submission, 'id' | 'createdAt' | 'mine'>) => Submission;
+  setSubmissionCode: (id: string, code: string) => void;
+  addSubmission: (submission: Omit<SubmissionDetail, 'id' | 'createdAt' | 'mine'>) => SubmissionDetail;
   toggleRegistration: (contestId: string) => void;
   startContest: (id: string, durationMinutes: number, virtual: boolean, strict: boolean) => void;
   clearContest: () => void;
@@ -157,6 +166,7 @@ function scheduleStateSync(getState: () => AppState) {
 export const useAppStore = create<AppState>()(persist((set, get) => ({
   user: null,
   submissions: [],
+  submissionCodeById: {},
   drafts: {},
   languages: {},
   customTemplates: {},
@@ -166,15 +176,15 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   workspaceExecution: INITIAL_WORKSPACE_EXECUTION,
   hydrateFromCloud: async () => {
     const current = get();
-    // Clean any legacy seeded submissions immediately even if offline
+    // Clean any legacy seeded submissions and legacy code fields immediately even if offline
     set((state) => ({
       submissions: stripLegacySeedSubmissions(state.submissions),
     }));
     const remote = await fetchRemoteState(current.user);
     if (!remote) return;
     set((state) => {
-      const byId = new Map<string, Submission>();
-      [...stripLegacySeedSubmissions(state.submissions), ...remote.submissions].forEach((s) => {
+      const byId = new Map<string, SubmissionSummary>();
+      [...stripLegacySeedSubmissions(state.submissions), ...remote.submissions.map(toSubmissionSummary)].forEach((s) => {
         byId.set(s.id, s);
       });
       const mergedSubmissions = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
@@ -211,14 +221,23 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     set((state) => ({ languages: { ...state.languages, [problemId]: language } }));
     scheduleStateSync(get);
   },
+  setSubmissionCode: (id, code) => {
+    set((state) => ({
+      submissionCodeById: { ...state.submissionCodeById, [id]: code },
+    }));
+  },
   addSubmission: (payload) => {
-    const submission: Submission = {
+    const submission: SubmissionDetail = {
       ...payload,
       id: String(Date.now()).slice(-9),
       createdAt: Date.now(),
       mine: true,
     };
-    set((state) => ({ submissions: [submission, ...state.submissions] }));
+    const summary = toSubmissionSummary(submission);
+    set((state) => ({
+      submissions: [summary, ...state.submissions],
+      submissionCodeById: { ...state.submissionCodeById, [submission.id]: submission.code },
+    }));
     void pushRemoteSubmission(get().user, submission);
     return submission;
   },
@@ -307,7 +326,7 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
   storage: createJSONStorage(() => createDeduplicatedLocalStorage()),
   partialize: (state) => ({
     user: state.user,
-    submissions: state.submissions,
+    submissions: state.submissions.map(toSubmissionSummary),
     drafts: state.drafts,
     languages: state.languages,
     customTemplates: state.customTemplates,
@@ -315,6 +334,26 @@ export const useAppStore = create<AppState>()(persist((set, get) => ({
     activeContest: state.activeContest,
     preferences: state.preferences,
   }),
+  merge: (persistedState, currentState) => {
+    const persisted = (persistedState ?? {}) as Omit<Partial<AppState>, 'submissions'> & {
+      submissions?: Array<SubmissionSummary & { code?: unknown }>;
+    };
+    const legacyCodeById: Record<string, string> = {};
+    const sanitizedSubmissions = Array.isArray(persisted.submissions)
+      ? persisted.submissions.map((item) => {
+          if (typeof item.code === 'string' && !LEGACY_SEED_SUBMISSION_IDS.has(item.id)) {
+            legacyCodeById[item.id] = item.code;
+          }
+          return toSubmissionSummary(item);
+        })
+      : currentState.submissions;
+    return {
+      ...currentState,
+      ...persisted,
+      submissions: sanitizedSubmissions,
+      submissionCodeById: { ...legacyCodeById, ...currentState.submissionCodeById },
+    };
+  },
 }));
 
 export const getDraft = (problemId: string, language: Language) => {

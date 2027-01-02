@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Clipboard, ExternalLink, Search, X } from 'lucide-react';
+import { Clipboard, ExternalLink, Loader2, RotateCcw, Search, X } from 'lucide-react';
 import { problems } from '../data/seed';
-import type { Language, Submission, Verdict } from '../data/types';
+import type { Language, SubmissionSummary, Verdict } from '../data/types';
 import { stripLegacySeedSubmissions, useAppStore } from '../store/useAppStore';
 import { Button, CodeViewer, Select, VerdictBadge, timeAgo } from '../components/primitives';
-import { fetchSubmissions } from '../utils/api';
+import { fetchSubmissionDetail, fetchSubmissions } from '../utils/api';
 
 const verdictOptions: Verdict[] = ['Accepted', 'Wrong Answer', 'Time Limit Exceeded', 'Memory Limit Exceeded', 'Compilation Error'];
 const languages: Language[] = ['C++20', 'Python 3', 'Rust', 'Java 21'];
@@ -15,7 +15,7 @@ export default function SubmissionsPage() {
   const navigate = useNavigate();
   const user = useAppStore((state) => state.user);
   const storedSubmissions = useAppStore((state) => state.submissions);
-  const [remoteSubmissions, setRemoteSubmissions] = useState<Submission[]>([]);
+  const [remoteSubmissions, setRemoteSubmissions] = useState<SubmissionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [mineOnly, setMineOnly] = useState(() => searchParams.get('mine') === '1');
   const [verdict, setVerdict] = useState('All');
@@ -38,7 +38,7 @@ export default function SubmissionsPage() {
   }, [user, mineOnly]);
 
   const allSubmissions = useMemo(() => {
-    const byId = new Map<string, Submission>();
+    const byId = new Map<string, SubmissionSummary>();
     [...stripLegacySeedSubmissions(storedSubmissions), ...remoteSubmissions].forEach((submission) => {
       byId.set(submission.id, submission);
     });
@@ -264,9 +264,9 @@ export default function SubmissionsPage() {
         <SubmissionDrawer
           submission={selected}
           onClose={closeSubmission}
-          onOpenWorkspace={() =>
+          onOpenWorkspace={(code) =>
             navigate(`/problems/${encodeURIComponent(selected.problemId)}`, {
-              state: { code: selected.code, language: selected.language },
+              state: { code, language: selected.language },
             })
           }
         />
@@ -280,13 +280,63 @@ function SubmissionDrawer({
   onClose,
   onOpenWorkspace,
 }: {
-  submission: Submission;
+  submission: SubmissionSummary;
   onClose: () => void;
-  onOpenWorkspace: () => void;
+  onOpenWorkspace: (code: string) => void;
 }) {
+  const user = useAppStore((state) => state.user);
+  const cachedCode = useAppStore((state) => state.submissionCodeById[submission.id]);
+  const setSubmissionCode = useAppStore((state) => state.setSubmissionCode);
   const [compilerCopied, setCompilerCopied] = useState(false);
   const [codeCopied, setCodeCopied] = useState(false);
+  const [loadError, setLoadError] = useState<{ id: string; message: string } | null>(null);
+  const [retryToken, setRetryToken] = useState(0);
   const problem = problems.find((entry) => entry.id === submission.problemId);
+
+  useEffect(() => {
+    setCodeCopied(false);
+    setCompilerCopied(false);
+  }, [submission.id]);
+
+  useEffect(() => {
+    if (cachedCode !== undefined) {
+      setLoadError((prev) => (prev && prev.id === submission.id ? null : prev));
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    setLoadError((prev) => (prev && prev.id === submission.id ? null : prev));
+
+    void fetchSubmissionDetail(user, submission.id, { signal: controller.signal })
+      .then((detail) => {
+        if (!active) return;
+        if (detail) {
+          setSubmissionCode(submission.id, detail.code);
+        } else {
+          setLoadError({
+            id: submission.id,
+            message: 'Source code for this submission could not be found.',
+          });
+        }
+      })
+      .catch((error: unknown) => {
+        if (!active) return;
+        if (error instanceof DOMException && error.name === 'AbortError') return;
+        setLoadError({
+          id: submission.id,
+          message: error instanceof Error ? error.message : 'Failed to load submission code.',
+        });
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [submission.id, cachedCode, user, setSubmissionCode, retryToken]);
+
+  const codeReady = cachedCode !== undefined;
+  const activeError = loadError?.id === submission.id ? loadError.message : null;
   const copy = async () => {
     await navigator.clipboard?.writeText(submission.compiler);
     setCompilerCopied(true);
@@ -381,17 +431,46 @@ function SubmissionDrawer({
           <div className="border-b border-[var(--border)] bg-[var(--surface-0)] px-3 py-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
             {filename}
           </div>
-          <CodeViewer code={submission.code} className="min-h-0 flex-1" />
+          {codeReady ? (
+            <CodeViewer code={cachedCode} className="min-h-0 flex-1" />
+          ) : activeError !== null ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 bg-[var(--canvas)] px-5 py-8 text-center">
+              <p className="text-xs text-[var(--text-secondary)]">{activeError}</p>
+              <Button
+                size="sm"
+                onClick={() => setRetryToken((count) => count + 1)}
+                icon={<RotateCcw size={12} />}
+              >
+                Retry
+              </Button>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 bg-[var(--canvas)] px-4 py-8 text-xs text-[var(--text-muted)]">
+              <Loader2 size={16} className="animate-spin text-[var(--accent)]" aria-hidden="true" />
+              <span>Loading source code…</span>
+            </div>
+          )}
         </div>
       </div>
       <div className="grid grid-cols-2 gap-2 border-t border-[var(--border)] bg-[var(--surface-0)] p-4">
-        <Button size="sm" variant="primary" onClick={onOpenWorkspace} icon={<ExternalLink size={12} />}>
+        <Button
+          size="sm"
+          variant="primary"
+          disabled={!codeReady}
+          onClick={() => {
+            if (!codeReady) return;
+            onOpenWorkspace(cachedCode);
+          }}
+          icon={<ExternalLink size={12} />}
+        >
           Open in Workspace
         </Button>
         <Button
           size="sm"
+          disabled={!codeReady}
           onClick={() => {
-            void navigator.clipboard?.writeText(submission.code);
+            if (!codeReady) return;
+            void navigator.clipboard?.writeText(cachedCode);
             setCodeCopied(true);
             window.setTimeout(() => setCodeCopied(false), 1200);
           }}

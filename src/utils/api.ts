@@ -1,4 +1,4 @@
-import type { Language, Submission } from '../data/types';
+import type { Language, SubmissionDetail, SubmissionSummary } from '../data/types';
 import type { GoogleUser, Preferences } from '../store/useAppStore';
 
 const GUEST_ID_KEY = 'fifo-guest-id';
@@ -44,14 +44,14 @@ export async function syncGoogleUser(user: GoogleUser): Promise<void> {
 
 export async function fetchRemoteState(user: GoogleUser | null): Promise<{
   state: RemoteUserState | null;
-  submissions: Submission[];
+  submissions: SubmissionSummary[];
 } | null> {
   try {
     const res = await fetch('/api/state', {
       headers: { 'X-User-Id': getActiveUserId(user) },
     });
     if (!res.ok) return null;
-    return (await res.json()) as { state: RemoteUserState | null; submissions: Submission[] };
+    return (await res.json()) as { state: RemoteUserState | null; submissions: SubmissionSummary[] };
   } catch {
     return null;
   }
@@ -77,7 +77,7 @@ export async function pushRemoteState(
 
 export async function pushRemoteSubmission(
   user: GoogleUser | null,
-  submission: Submission,
+  submission: SubmissionDetail,
 ): Promise<void> {
   try {
     await fetch('/api/submissions', {
@@ -156,7 +156,7 @@ export async function fetchProblemDetail(
 export async function fetchSubmissions(
   user: GoogleUser | null,
   params?: { mine?: boolean; problemId?: string },
-): Promise<Submission[] | null> {
+): Promise<SubmissionSummary[] | null> {
   try {
     const sp = new URLSearchParams();
     if (params?.mine) sp.set('mine', '1');
@@ -166,11 +166,35 @@ export async function fetchSubmissions(
       headers: { 'X-User-Id': getActiveUserId(user) },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { submissions?: Submission[] };
+    const data = (await res.json()) as { submissions?: SubmissionSummary[] };
     return Array.isArray(data.submissions) ? data.submissions : [];
   } catch {
     return null;
   }
+}
+
+export async function fetchSubmissionDetail(
+  user: GoogleUser | null,
+  id: string,
+  options?: { signal?: AbortSignal },
+): Promise<SubmissionDetail | null> {
+  const res = await fetch(`/api/submissions/${encodeURIComponent(id)}`, {
+    headers: { 'X-User-Id': getActiveUserId(user) },
+    signal: options?.signal,
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(`Failed to load submission ${id} (${res.status})`);
+  }
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    return null;
+  }
+  const data = (await res.json()) as Partial<SubmissionDetail>;
+  if (typeof data.code !== 'string') {
+    return null;
+  }
+  return data as SubmissionDetail;
 }
 
 export interface ExecuteResult {

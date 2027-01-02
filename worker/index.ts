@@ -503,7 +503,7 @@ export default {
 
         const subsRes = await env.DB.prepare(
           `SELECT id, problem_id, user_handle, language, verdict, time_ms, memory_mb,
-                  code, created_at, test_count, failed_test, compiler, mine
+                  created_at, test_count, failed_test, compiler, mine
            FROM submissions
            WHERE user_sub = ?1
            ORDER BY created_at DESC
@@ -518,7 +518,6 @@ export default {
             verdict: string;
             time_ms: number;
             memory_mb: number;
-            code: string;
             created_at: number;
             test_count: number;
             failed_test: number | null;
@@ -534,7 +533,6 @@ export default {
           verdict: row.verdict,
           timeMs: row.time_ms,
           memoryMb: row.memory_mb,
-          code: row.code,
           createdAt: row.created_at,
           testCount: row.test_count,
           ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
@@ -615,7 +613,7 @@ export default {
         const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
         const res = await env.DB.prepare(
           `SELECT id, problem_id, user_handle, language, verdict, time_ms, memory_mb,
-                  code, created_at, test_count, failed_test, compiler, mine, user_sub
+                  created_at, test_count, failed_test, compiler, mine, user_sub
            FROM submissions
            ${where}
            ORDER BY created_at DESC
@@ -630,7 +628,6 @@ export default {
             verdict: string;
             time_ms: number;
             memory_mb: number;
-            code: string;
             created_at: number;
             test_count: number;
             failed_test: number | null;
@@ -647,7 +644,6 @@ export default {
           verdict: row.verdict,
           timeMs: row.time_ms,
           memoryMb: row.memory_mb,
-          code: row.code,
           createdAt: row.created_at,
           testCount: row.test_count,
           ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
@@ -656,6 +652,66 @@ export default {
         }));
 
         return json({ submissions });
+      }
+
+      if (pathname.startsWith('/api/submissions/') && request.method === 'GET') {
+        let rawId: string;
+        try {
+          rawId = decodeURIComponent(pathname.slice('/api/submissions/'.length));
+        } catch {
+          return json({ error: 'Invalid submission ID' }, 400);
+        }
+        const submissionId = rawId.trim();
+        if (
+          !submissionId ||
+          submissionId.length > 64 ||
+          submissionId !== rawId ||
+          !/^[a-zA-Z0-9_:.-]+$/.test(submissionId)
+        ) {
+          return json({ error: 'Invalid submission ID' }, 400);
+        }
+
+        const userSub = getUserSub(request);
+        const row = await env.DB.prepare(
+          `SELECT id, problem_id, user_handle, language, verdict, time_ms, memory_mb,
+                  code, created_at, test_count, failed_test, compiler, mine, user_sub
+           FROM submissions
+           WHERE id = ?1`,
+        )
+          .bind(submissionId)
+          .first<{
+            id: string;
+            problem_id: string;
+            user_handle: string;
+            language: string;
+            verdict: string;
+            time_ms: number;
+            memory_mb: number;
+            code: string;
+            created_at: number;
+            test_count: number;
+            failed_test: number | null;
+            compiler: string;
+            mine: number;
+            user_sub: string;
+          }>();
+        if (!row) return json({ error: 'Submission not found' }, 404);
+
+        return json({
+          id: row.id,
+          problemId: row.problem_id,
+          user: row.user_handle,
+          language: row.language,
+          verdict: row.verdict,
+          timeMs: row.time_ms,
+          memoryMb: row.memory_mb,
+          code: row.code,
+          createdAt: row.created_at,
+          testCount: row.test_count,
+          ...(row.failed_test != null ? { failedTest: row.failed_test } : {}),
+          compiler: row.compiler,
+          mine: userSub ? row.user_sub === userSub : row.mine === 1,
+        });
       }
 
       if (pathname === '/api/submissions' && request.method === 'POST') {
